@@ -4,6 +4,7 @@ import { CertificateStatus, CourseStatus } from "../../../generated/prisma/enums
 import { Role } from "../../lib/roles";
 import { activeLearnerScope } from "../../lib/learningProfile";
 import { prisma } from "../../lib/prisma";
+import { publicCache } from "../../lib/publicCache";
 import { catchAsync } from "../../shared/catchAsync";
 import { sendResponse } from "../../shared/sendResponse";
 
@@ -33,6 +34,6 @@ const publicStats = catchAsync(async (_req, res) => {
     });
 });
 
-router.get("/public", publicStats);
+router.get("/public", publicCache, publicStats);
 
 export const StatsRoutes = router;

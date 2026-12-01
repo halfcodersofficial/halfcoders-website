@@ -71,6 +71,12 @@ interface EnvConfig {
         /** The plan's monthly compute allowance in CU-hours — the free plan's 100 unless set. */
         MONTHLY_CU_HOURS: number;
     };
+    /**
+     * Shared with the backup agent on the office PC (server/scripts/backup-agent):
+     * it checks in and reports its backups with it. Unset, the agent's
+     * endpoints are off.
+     */
+    BACKUP_AGENT_TOKEN?: string;
 }
 
 /** Minimum entropy for shared secrets — anything shorter is a config mistake. */
@@ -132,6 +138,10 @@ const loadEnvVariables = (): EnvConfig => {
         if ((process.env[key] as string).length < MIN_SECRET_LENGTH) {
             throw new Error(`${key} must be at least ${MIN_SECRET_LENGTH} characters long.`);
         }
+    }
+    const backupAgentToken = process.env.BACKUP_AGENT_TOKEN?.trim() || undefined;
+    if (backupAgentToken && backupAgentToken.length < MIN_SECRET_LENGTH) {
+        throw new Error(`BACKUP_AGENT_TOKEN must be at least ${MIN_SECRET_LENGTH} characters long (openssl rand -hex 32).`);
     }
 
     const stripTrailingSlash = (value: string) => value.replace(/\/+$/, "");
@@ -208,6 +218,7 @@ const loadEnvVariables = (): EnvConfig => {
             PROJECT_ID: process.env.NEON_PROJECT_ID?.trim() || undefined,
             MONTHLY_CU_HOURS: neonCuHours,
         },
+        BACKUP_AGENT_TOKEN: backupAgentToken,
     };
 };
 

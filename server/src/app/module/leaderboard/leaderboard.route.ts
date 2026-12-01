@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { publicCache } from "../../lib/publicCache";
 import { Role } from "../../lib/roles";
 import { checkAuth } from "../../middleware/checkAuth";
 import { LeaderboardController } from "./leaderboard.controller";
@@ -19,6 +20,6 @@ router.get(
     LeaderboardController.getMyRank,
 );
 // Board itself is public — it doubles as social proof on the course page.
-router.get("/courses/:courseId", LeaderboardController.getCourseLeaderboard);
+router.get("/courses/:courseId", publicCache, LeaderboardController.getCourseLeaderboard);
 
 export const LeaderboardRoutes = router;

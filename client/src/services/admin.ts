@@ -26,6 +26,7 @@ import type {
     AdminRefundRequest,
     CouponInput,
     AdminDashboard,
+    SystemOverview,
     AdminDirectoryEntry,
     AdminEnrollment,
     AdminEnrollmentCourse,
@@ -387,6 +388,20 @@ export const adminService = {
 
     resetSetting: (key: PlatformSettingKey) =>
         httpClient.delete(`/settings/${encodeURIComponent(key)}`).then(() => undefined),
+
+    // ---- Database & backups
+    system: () => httpClient.get<ApiResponse<SystemOverview>>("/system").then(unwrap),
+
+    /** Super admins only: the most the database may grow to under load. */
+    setDatabaseMaxCu: (maxCu: number) =>
+        httpClient.patch<ApiResponse<{ minCu: number; maxCu: number }>>("/system/compute", { maxCu }).then(unwrap),
+
+    clearPublicCache: () => httpClient.post<ApiResponse<{ cleared: number }>>("/system/cache/clear").then(unwrap),
+
+    /** The office PC picks it up at its next check-in, within a couple of minutes. */
+    requestBackup: () => httpClient.post("/system/backups/request").then(() => undefined),
+
+    cancelBackupRequest: () => httpClient.delete("/system/backups/request").then(() => undefined),
 
     livePopups: () =>
         httpClient.get<ApiResponse<AdminLivePopup[]>>("/notifications/broadcast/popups").then(unwrap),

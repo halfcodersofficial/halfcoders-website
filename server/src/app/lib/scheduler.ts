@@ -6,6 +6,7 @@ import { PracticeService } from "../module/practice/practice.service";
 import { SupportService } from "../module/support/support.service";
 import { logger } from "../utils/logger";
 import { prisma } from "./prisma";
+import { clearPublicCache } from "./publicCache";
 
 /**
  * The one job scheduler in this codebase — a plain timer, not a queue library.
@@ -116,6 +117,8 @@ const tick = async (): Promise<number> => {
             },
             { maxWait: 5_000, timeout: 2 * POLL_INTERVAL_MS },
         );
+        // A module, assignment or batch may have just changed what the public catalogue shows.
+        if (outcome !== "skipped") clearPublicCache();
 
         if (outcome === "skipped") {
             // The other instance may have looked just before something here fell due.
@@ -164,6 +167,9 @@ export const nudgeScheduler = () => {
     }
     if (wakeAt - Date.now() > POLL_INTERVAL_MS) schedule(POLL_INTERVAL_MS);
 };
+
+/** When the next tick is due, for the admin page — null while one is running or the scheduler is off. */
+export const nextTickAt = () => (running && timer ? new Date(wakeAt) : null);
 
 export const startScheduler = () => {
     if (running) return;

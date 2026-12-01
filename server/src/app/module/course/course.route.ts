@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { Role } from "../../lib/roles";
 import { multerMemoryUpload, verifyFileSignatures } from "../../config/multer.config";
+import { publicCache } from "../../lib/publicCache";
 import { trackActivity } from "../../lib/staffActivity";
 import { checkAuth } from "../../middleware/checkAuth";
 import { optionalAuth } from "../../middleware/optionalAuth";
@@ -136,7 +137,7 @@ router.patch(
 // ---------------------------------------------------------------------------
 // Public routes
 // ---------------------------------------------------------------------------
-router.get("/", CourseController.getPublicCourses);
+router.get("/", publicCache, CourseController.getPublicCourses);
 // The roadmap PDF download — any signed-in account, not just students (plan
 // §1/§11). `checkAuth()` with no roles is "must be signed in, any role"; a
 // guest gets a 401 and the client shows the create-account/sign-in prompt
@@ -144,7 +145,7 @@ router.get("/", CourseController.getPublicCourses);
 // path segment is never swallowed by the slug param.
 router.get("/:slug/curriculum-pdf", checkAuth(), CourseController.downloadCurriculumPdf);
 // `optionalAuth` so the response can tell a signed-in student they are already
-// enrolled, without locking visitors out of the page.
-router.get("/:slug", optionalAuth, CourseController.getCourseBySlug);
+// enrolled, without locking visitors out of the page (so cached for visitors only).
+router.get("/:slug", optionalAuth, publicCache, CourseController.getCourseBySlug);
 
 export const CourseRoutes = router;

@@ -1486,3 +1486,73 @@ export interface AdmissionTicketCourseDetail {
     ticket: AdmissionTicketSettings | null;
     students: number;
 }
+
+/** One backup the office PC made (or failed to), as it reported it. */
+export interface BackupRecord {
+    ok: boolean;
+    error: string | null;
+    file: string | null;
+    sizeBytes: number | null;
+    tables: number | null;
+    sha256: string | null;
+    startedAt: string;
+    finishedAt: string;
+    /** `daily`: a day since the last one; `requested`: "Back up now"; `manual`: run by hand on the PC. */
+    trigger: "daily" | "requested" | "manual";
+    folder: string | null;
+    host: string | null;
+}
+
+/** A month's allowance: how much is used, and when it runs out at this pace (null: it lasts the month). */
+interface AllowanceUse {
+    percent: number;
+    runsOutAt: string | null;
+}
+
+/** The admin's "Database & backups" page (GET /system). */
+export interface SystemOverview {
+    neon: {
+        /** NEON_API_KEY and NEON_PROJECT_ID are set on the server. */
+        configured: boolean;
+        error: string | null;
+        data: {
+            consoleUrl: string;
+            postgresVersion: number | null;
+            region: string | null;
+            /** How far back Neon itself can rewind the database. */
+            restoreWindowHours: number | null;
+            usage: {
+                periodStart: string;
+                periodEnd: string;
+                compute: AllowanceUse & { usedCuHours: number; allowanceCuHours: number; awakeHours: number };
+                transfer: AllowanceUse & { usedBytes: number; limitBytes: number };
+            };
+            storage: { usedBytes: number; limitBytes: number };
+            compute: {
+                /** "active", "idle" (asleep) or "init". */
+                state: string;
+                lastActiveAt: string | null;
+                minCu: number;
+                maxCu: number;
+                choices: number[];
+            } | null;
+        } | null;
+    };
+    warnings: {
+        configured: boolean;
+        recipient: string | null;
+        thresholds: number[];
+        /** The highest level already emailed this month, per allowance. */
+        sent: { compute: number; transfer: number } | null;
+    };
+    backups: {
+        /** BACKUP_AGENT_TOKEN is set on the server. */
+        agentConfigured: boolean;
+        agent: { seenAt: string; host: string | null; folder: string | null; pgDump: string | null } | null;
+        request: { requestedAt: string; by: string } | null;
+        history: BackupRecord[];
+    };
+    cache: { entries: number; maxAgeMinutes: number };
+    scheduler: { nextTickAt: string | null };
+    serverStartedAt: string;
+}

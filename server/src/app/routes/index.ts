@@ -42,6 +42,7 @@ import { SupportRoutes } from "../module/support/support.route";
 import { TestimonialRoutes } from "../module/testimonial/testimonial.route";
 import { UserRoutes } from "../module/user/user.route";
 import { VideoRoutes } from "../module/video/video.route";
+import { SystemRoutes } from "../module/system/system.route";
 
 const router = Router();
 
@@ -83,6 +84,7 @@ const moduleRoutes = [
     { path: "/dashboard", route: DashboardRoutes },
     { path: "/files", route: FileRoutes },
     { path: "/settings", route: SettingsRoutes },
+    { path: "/system", route: SystemRoutes },
     { path: "/student-profile", route: StudentProfileRoutes },
     { path: "/student-skills", route: StudentSkillsRoutes },
     { path: "/student-projects", route: StudentProjectsRoutes },

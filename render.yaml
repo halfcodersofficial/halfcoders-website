@@ -92,6 +92,10 @@ services:
         sync: false
       - key: NEON_PROJECT_ID
         sync: false
+      # The office PC's backup agent checks in and reports with this; the
+      # same value goes in the PC's server/.env.production. See .env.example.
+      - key: BACKUP_AGENT_TOKEN
+        sync: false
       - key: SUPER_ADMIN_NAME
         value: Half Coders Admin
       - key: SUPER_ADMIN_EMAIL

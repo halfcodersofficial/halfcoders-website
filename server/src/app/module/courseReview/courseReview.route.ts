@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { publicCache } from "../../lib/publicCache";
 import { Role } from "../../lib/roles";
 import { checkAuth } from "../../middleware/checkAuth";
 import { validateRequest } from "../../middleware/validateRequest";
@@ -11,7 +12,7 @@ const STAFF = [Role.MENTOR, Role.ADMIN, Role.SUPER_ADMIN] as const;
 const ADMINS = [Role.ADMIN, Role.SUPER_ADMIN] as const;
 
 // Public: a course page's published reviews.
-router.get("/public/:slug", CourseReviewController.getPublic);
+router.get("/public/:slug", publicCache, CourseReviewController.getPublic);
 
 // Admins: moderation.
 router.get("/manage", checkAuth(...ADMINS), CourseReviewController.getForAdmin);

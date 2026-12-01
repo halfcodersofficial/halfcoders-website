@@ -3,8 +3,9 @@ import status from "http-status";
 import z from "zod";
 import { Prisma } from "../../../generated/prisma/client";
 import AppError from "../../errorHelpers/AppError";
-import { Role } from "../../lib/roles";
 import { prisma } from "../../lib/prisma";
+import { publicCache } from "../../lib/publicCache";
+import { Role } from "../../lib/roles";
 import { checkAuth } from "../../middleware/checkAuth";
 import { validateRequest } from "../../middleware/validateRequest";
 import { catchAsync } from "../../shared/catchAsync";
@@ -184,7 +185,7 @@ const remove = catchAsync(async (req, res) => {
     });
 });
 
-router.get("/", listPublic);
+router.get("/", publicCache, listPublic);
 router.get("/manage", checkAuth(...ADMINS), listAll);
 router.post("/manage", checkAuth(...ADMINS), validateRequest(testimonialZodSchema), create);
 // Before `/manage/:testimonialId`, which would otherwise take "order" for an id.

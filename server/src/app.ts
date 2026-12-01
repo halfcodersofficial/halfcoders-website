@@ -9,6 +9,7 @@ import { envVars } from "./app/config/env";
 import AppError from "./app/errorHelpers/AppError";
 import { installFriendlyZodMessages } from "./app/errorHelpers/zodMessages";
 import { prisma } from "./app/lib/prisma";
+import { clearPublicCache } from "./app/lib/publicCache";
 import { nudgeScheduler } from "./app/lib/scheduler";
 import { globalErrorHandler } from "./app/middleware/globalErrorHandler";
 import { notFound } from "./app/middleware/notFound";
@@ -105,16 +106,21 @@ app.use(cookieParser());
 app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 app.use(express.json({ limit: "2mb" }));
 
-// A write may have scheduled something (a release, a support session, a live
-// class), and the scheduler sleeps until the next thing it knows of — so it
-// takes a fresh look once the write is answered, and committed.
+// Once a write is answered (and committed): the public catalogue cache may
+// now be out of date, so it's emptied; and the write may have scheduled
+// something (a release, a support session, a live class) sooner than the
+// scheduler is sleeping for, so it takes a fresh look.
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
-const nudgeSchedulerAfterWrite = (req: Request, res: Response, next: NextFunction) => {
-    if (!READ_METHODS.has(req.method)) res.on("close", nudgeScheduler);
+const afterWrite = () => {
+    clearPublicCache();
+    nudgeScheduler();
+};
+const watchWrites = (req: Request, res: Response, next: NextFunction) => {
+    if (!READ_METHODS.has(req.method)) res.on("close", afterWrite);
     next();
 };
 
-app.use("/api/v1", nudgeSchedulerAfterWrite, apiRateLimiter, IndexRoutes);
+app.use("/api/v1", watchWrites, apiRateLimiter, IndexRoutes);
 
 app.get("/", (_req: Request, res: Response) => {
     res.status(200).json({ success: true, message: "Half Coders API is running" });

@@ -6,6 +6,7 @@ import {
     BookOpen,
     Clapperboard,
     CreditCard,
+    Database,
     FolderTree,
     Gift,
     GraduationCap,
@@ -51,6 +52,7 @@ const ADMIN_CONSOLE: ConsoleConfig = {
     profile: { href: "/admin/profile", label: "Profile & settings", icon: UserCircle },
     footerItems: [
         { href: "/admin/devices", label: "My devices", icon: MonitorSmartphone },
+        { href: "/admin/system", label: "Database & backups", icon: Database },
         { href: "/admin/settings", label: "Settings", icon: Settings },
     ],
     groups: [
