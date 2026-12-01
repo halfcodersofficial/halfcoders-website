@@ -51,6 +51,13 @@ export default function SupportPage() {
     const liveSession = sessions?.find((session) => session.isLive) ?? null;
     const { board: pushedBoard, isConnected } = useSupportSocket(liveSession?.id ?? null);
 
+    // Waiting your turn means not touching the page, so until the session's
+    // end time its queue keeps polling in an idle or hidden tab. Past it, a
+    // forgotten tab goes quiet. `sessions` itself pauses when idle, so the end
+    // time is the guard, not `isLive`.
+    const now = useNow();
+    const sessionRunning = liveSession !== null && now < new Date(liveSession.endTime).getTime();
+
     const { data: position } = useQuery({
         queryKey: ["support", "position", liveSession?.id],
         queryFn: () => supportService.myPosition(liveSession!.id),
@@ -58,6 +65,7 @@ export default function SupportPage() {
         // Socket pushes are the primary signal; this poll is the fallback for
         // when the handshake failed, so it can be slow.
         refetchInterval: isConnected ? 60_000 : 10_000,
+        refetchIntervalInBackground: sessionRunning,
     });
     // Holding a number in this session — waiting, or with the mentor.
     const inLine = Boolean(position?.inQueue);
@@ -72,6 +80,7 @@ export default function SupportPage() {
         queryFn: () => supportService.studentBoard(liveSession!.id),
         enabled: Boolean(liveSession),
         refetchInterval: !isConnected ? 10_000 : inLine ? 15_000 : 60_000,
+        refetchIntervalInBackground: sessionRunning,
     });
     const board = (isConnected ? pushedBoard : null) ?? fetchedBoard ?? pushedBoard ?? null;
 

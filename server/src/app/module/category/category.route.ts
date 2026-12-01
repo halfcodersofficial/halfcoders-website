@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { publicCache } from "../../lib/publicCache";
 import { Role } from "../../lib/roles";
 import { checkAuth } from "../../middleware/checkAuth";
 import { validateRequest } from "../../middleware/validateRequest";
@@ -9,7 +10,7 @@ const router = Router();
 
 const ADMINS = [Role.ADMIN, Role.SUPER_ADMIN] as const;
 
-router.get("/", CategoryController.getPublicCategories);
+router.get("/", publicCache, CategoryController.getPublicCategories);
 
 router.get("/manage", checkAuth(...ADMINS), CategoryController.getAllCategories);
 

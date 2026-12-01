@@ -59,6 +59,24 @@ interface EnvConfig {
         /** Top-level folder every Half Coders upload goes under. */
         FOLDER: string;
     };
+    /**
+     * The early warning before Neon's monthly compute allowance runs out
+     * (lib/neonUsage.ts). Both unset, there's no warning.
+     */
+    NEON: {
+        /** A Neon API key that can read the project (Neon console → Account or Organization settings → API keys). */
+        API_KEY?: string;
+        /** The project's id, from its Settings page (e.g. `sweet-butterfly-12345678`). */
+        PROJECT_ID?: string;
+        /** The plan's monthly compute allowance in CU-hours — the free plan's 100 unless set. */
+        MONTHLY_CU_HOURS: number;
+    };
+    /**
+     * Shared with the backup agent on the office PC (server/scripts/backup-agent):
+     * it checks in and reports its backups with it. Unset, the agent's
+     * endpoints are off.
+     */
+    BACKUP_AGENT_TOKEN?: string;
 }
 
 /** Minimum entropy for shared secrets — anything shorter is a config mistake. */
@@ -121,6 +139,10 @@ const loadEnvVariables = (): EnvConfig => {
             throw new Error(`${key} must be at least ${MIN_SECRET_LENGTH} characters long.`);
         }
     }
+    const backupAgentToken = process.env.BACKUP_AGENT_TOKEN?.trim() || undefined;
+    if (backupAgentToken && backupAgentToken.length < MIN_SECRET_LENGTH) {
+        throw new Error(`BACKUP_AGENT_TOKEN must be at least ${MIN_SECRET_LENGTH} characters long (openssl rand -hex 32).`);
+    }
 
     const stripTrailingSlash = (value: string) => value.replace(/\/+$/, "");
 
@@ -158,6 +180,11 @@ const loadEnvVariables = (): EnvConfig => {
         throw new Error("TRUST_PROXY must be a whole number of proxy hops (0 or more).");
     }
 
+    const neonCuHours = process.env.NEON_MONTHLY_CU_HOURS?.trim() ? Number(process.env.NEON_MONTHLY_CU_HOURS) : 100;
+    if (!(neonCuHours > 0)) {
+        throw new Error("NEON_MONTHLY_CU_HOURS must be a positive number of CU-hours (the free plan's is 100).");
+    }
+
     return {
         NODE_ENV: process.env.NODE_ENV as string,
         PORT: process.env.PORT as string,
@@ -186,6 +213,12 @@ const loadEnvVariables = (): EnvConfig => {
             API_SECRET: process.env.CLOUDINARY_API_SECRET as string,
             FOLDER: process.env.CLOUDINARY_FOLDER || "halfcoders",
         },
+        NEON: {
+            API_KEY: process.env.NEON_API_KEY?.trim() || undefined,
+            PROJECT_ID: process.env.NEON_PROJECT_ID?.trim() || undefined,
+            MONTHLY_CU_HOURS: neonCuHours,
+        },
+        BACKUP_AGENT_TOKEN: backupAgentToken,
     };
 };
 

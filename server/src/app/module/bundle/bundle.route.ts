@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { publicCache } from "../../lib/publicCache";
 import { Role } from "../../lib/roles";
 import { checkAuth } from "../../middleware/checkAuth";
 import { optionalAuth } from "../../middleware/optionalAuth";
@@ -44,8 +45,8 @@ router.post(
     BundleController.submitBkashBundlePayment,
 );
 
-// Public — priced for the viewer when they're signed in.
-router.get("/", optionalAuth, BundleController.getPublicBundles);
-router.get("/:slug", optionalAuth, BundleController.getPublicBundle);
+// Public — priced for the viewer when they're signed in (so cached for visitors only).
+router.get("/", optionalAuth, publicCache, BundleController.getPublicBundles);
+router.get("/:slug", optionalAuth, publicCache, BundleController.getPublicBundle);
 
 export const BundleRoutes = router;

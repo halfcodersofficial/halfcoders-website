@@ -424,7 +424,9 @@ WebSocket-only (`lib/realtime.ts`), and Vercel rewrites don't carry WebSockets.
    services block outbound SMTP, so no verification email would leave, and
    they sleep after 15 idle minutes. Each start runs `pnpm migrate:prod`
    (a no-op when nothing is pending), then the server, which seeds the super
-   admin, categories and courses itself. `/readiness` is the health check.
+   admin, categories and courses itself. `/health` is the health check —
+   not `/readiness`, whose database query on every check would keep Neon's
+   compute awake around the clock.
 3. **API domain.** On the service: Settings → Custom Domains → add
    `api.half-coders.tech`, and the CNAME Render shows at your DNS provider.
 4. **Vercel.** Import the repository with **Root Directory `client`**, set the
@@ -442,6 +444,61 @@ tick so only one instance runs the jobs. Without it, run a single instance.
 `Dockerfile.prod` still builds a self-contained image (non-root, `/readiness`
 as its healthcheck) for a VPS behind nginx; there the same-domain rule is met
 by proxying `/api/` and `/socket.io/` to port 5001 instead.
+
+### Keeping Neon's compute low
+
+On Neon's free plan, using up the month's compute hours suspends the database,
+and the whole site with it, until the month resets (November 2026: four days
+down). Neon sleeps after five minutes without a query, so nothing may query it
+on a timer:
+
+- **Jobs** go through `lib/scheduler.ts`, which sleeps until the next one is
+  due. Never add a `setInterval` that queries the database.
+- **Health checks and uptime monitors** use `/health`, never `/readiness`.
+- **The public catalogue** (courses, bundles, categories, reviews…) is cached
+  for visitors by `lib/publicCache.ts`. Any API write empties it.
+- **The web app** stops polling in a tab nobody has touched for five minutes.
+- **The early warning**: with `NEON_API_KEY` and `NEON_PROJECT_ID` set,
+  `SUPER_ADMIN_EMAIL` gets a mail at 50%, 75%, 90% and 100% of the month's
+  compute hours or data transfer (running out of either stops the site).
+- **Admin → Database & backups** (`/admin/system`) shows it all: hours used
+  and how long they'll last, data sent, storage, the database's size (a super
+  admin can change it), the warnings sent, the backups.
+
+### Backups
+
+The office PC keeps them: `scripts/backup-agent/halfcoders-backup.sh` runs
+there every 2 minutes as a systemd user timer. Each run checks in with the API
+(no database involved), and backs up when someone pressed **Back up now** on
+the admin page or when the newest backup is a day old. It runs `pg_dump` of the
+whole production database into the backup folder, reads it back once, keeps
+the newest 30 and reports the result to the admin page. The backups exist for
+getting data back after a mistake or a loss, never for running the site.
+
+Setting it up on the PC (once):
+
+1. `sudo apt install postgresql-client-18` (the database is PostgreSQL 18).
+2. The same `BACKUP_AGENT_TOKEN` (`openssl rand -hex 32`) on Render and in
+   `server/.env.production` on the PC. The agent reads `DATABASE_URL`,
+   `BACKEND_URL` and the token from that file.
+3. `scripts/backup-agent/install.sh "/path/to/backup folder"`.
+   Logs: `journalctl --user -u halfcoders-backup -n 50`. Back up by hand:
+   `BACKUP_DIR="/path/to/backup folder" ENV_FILE=server/.env.production scripts/backup-agent/halfcoders-backup.sh --now`.
+
+The files hold every student's data: keep the folder on that PC, not in a
+shared or synced folder.
+
+To restore one (`halfcoders-YYYY-MM-DD_HHMM.dump`):
+
+1. Restore into a **new, empty** database first, not over production: a new
+   Neon branch or project, or a local PostgreSQL 18 (`pnpm db:up`). Use a direct
+   connection, not the `-pooler` host:
+   `pg_restore --no-owner --no-privileges --dbname "postgresql://…" halfcoders-YYYY-MM-DD_HHMM.dump`
+2. Check it there. Then either copy back the rows that were lost, or point
+   `DATABASE_URL` at the restored database.
+
+For a mistake in the last few hours, Neon's own restore (console → Backup &
+Restore) may be quicker.
 
 ---
 

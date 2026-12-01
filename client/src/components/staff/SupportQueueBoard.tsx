@@ -58,6 +58,9 @@ export default function SupportQueueBoard({
         queryFn: () => supportService.queueBoard(sessionId),
         // Stands in for the socket when it's down.
         refetchInterval: (query) => (query.state.data?.isLive ? 15_000 : false),
+        // A mentor waiting for students to join may not touch the page for a
+        // while. Bounded: the board's own fetch turns `isLive` off at the end.
+        refetchIntervalInBackground: true,
     });
     const { board: pushed, isConnected } = useSupportSocket(sessionId);
     // The socket carries the freshest state while it's connected; the REST

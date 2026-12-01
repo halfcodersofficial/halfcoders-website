@@ -3,6 +3,7 @@ import app from "./app";
 import { envVars } from "./app/config/env";
 import { logEnvironmentConfig } from "./app/config/environment";
 import { prisma } from "./app/lib/prisma";
+import { startNeonUsageWatch, stopNeonUsageWatch } from "./app/lib/neonUsage";
 import { closeRealtime, initRealtime } from "./app/lib/realtime";
 import { closeRedis } from "./app/lib/redis";
 import { startScheduler, stopScheduler } from "./app/lib/scheduler";
@@ -17,6 +18,7 @@ const gracefulShutdown = async (signal: string, exitCode: number) => {
     const cleanup = async () => {
         try {
             stopScheduler();
+            stopNeonUsageWatch();
             await closeRealtime();
             console.log("Realtime server closed.");
         } catch (error) {
@@ -68,6 +70,7 @@ const bootstrap = async () => {
         // same port and the same session cookie as the REST API.
         initRealtime(server);
         startScheduler();
+        startNeonUsageWatch();
 
         // Prevent zombie connections. keepAliveTimeout sits above a typical
         // 60s proxy idle timeout, and headersTimeout must stay above

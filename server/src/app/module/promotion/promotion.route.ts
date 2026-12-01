@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { publicCache } from "../../lib/publicCache";
 import { Role } from "../../lib/roles";
 import { checkAuth } from "../../middleware/checkAuth";
 import { optionalAuth } from "../../middleware/optionalAuth";
@@ -40,6 +41,6 @@ router.delete("/manage/reward-courses/:bonusId", checkAuth(...ADMINS), Promotion
 router.delete("/manage/reward-courses/:bonusId/students/:studentId", checkAuth(...ADMINS), PromotionController.takeBackRewardCourse);
 
 // The course page and checkout — with the viewer's own reward deadline when signed in.
-router.get("/courses/:courseId", optionalAuth, PromotionController.getCoursePromotions);
+router.get("/courses/:courseId", optionalAuth, publicCache, PromotionController.getCoursePromotions);
 
 export const PromotionRoutes = router;

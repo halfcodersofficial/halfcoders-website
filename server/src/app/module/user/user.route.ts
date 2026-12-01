@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { multerMemoryUpload, verifyFileSignatures } from "../../config/multer.config";
+import { publicCache } from "../../lib/publicCache";
 import { Role } from "../../lib/roles";
 import { checkAuth } from "../../middleware/checkAuth";
 import { heavyOpsRateLimiter } from "../../middleware/rateLimiter";
@@ -19,7 +20,7 @@ const router = Router();
 const ADMINS = [Role.ADMIN, Role.SUPER_ADMIN] as const;
 
 // Public — the "Mentors" section of the marketing site.
-router.get("/mentors/public", UserController.getPublicMentors);
+router.get("/mentors/public", publicCache, UserController.getPublicMentors);
 
 // Student management. "counts" must not be captured by "/:userId".
 router.get("/students", checkAuth(...ADMINS), UserController.getStudents);
