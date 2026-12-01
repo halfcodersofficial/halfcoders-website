@@ -85,6 +85,13 @@ services:
       # 1,000 lookups a day; a free token (ipinfo.io/signup) raises that.
       - key: IPINFO_TOKEN
         sync: false
+      # Emails SUPER_ADMIN_EMAIL as Neon's monthly compute allowance passes
+      # 50/75/90/100% — Neon itself sends no warning before suspending the
+      # database. Unset, it's off. See .env.example.
+      - key: NEON_API_KEY
+        sync: false
+      - key: NEON_PROJECT_ID
+        sync: false
       - key: SUPER_ADMIN_NAME
         value: Half Coders Admin
       - key: SUPER_ADMIN_EMAIL

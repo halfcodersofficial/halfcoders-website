@@ -1,8 +1,9 @@
 "use client";
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useEffect, useState, type ReactNode } from "react";
 import { isAxiosError } from "axios";
+import { watchAttention } from "@/lib/attentionFocus";
 
 /**
  * The client is created inside state rather than at module scope so each
@@ -31,6 +32,9 @@ export default function QueryProvider({ children }: { children: ReactNode }) {
                 },
             }),
     );
+
+    // Polling pauses in a tab nobody has touched for a while, not only a hidden one.
+    useEffect(() => focusManager.setEventListener(watchAttention), []);
 
     return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
