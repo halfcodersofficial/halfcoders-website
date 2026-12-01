@@ -17,17 +17,32 @@ export const OUTLINE_KIND_META: Record<OutlineItemKind, { label: string; icon: L
 };
 
 /**
- * What the outline says about an item — a function of the clock and nothing
- * else. It never reflects whether a real module has been published; that's
- * the Module Manager's business, on its own dates.
+ * Whether a bootcamp item is out: published by hand, or its planned time has
+ * passed. A hidden item never is (students don't even receive one).
+ */
+export const isReleased = (item: OutlineItem, now: number) =>
+    item.release === "PUBLISHED" ||
+    (item.release === "ON_DATE" && Boolean(item.scheduledAt) && new Date(item.scheduledAt!).getTime() <= now);
+
+/**
+ * What the outline says about an item: its date and the clock, unless staff
+ * published it early. It never reflects whether a real module has been
+ * published; that's the Module Manager's business, on its own dates.
  */
 export const outlineItemStatus = (item: OutlineItem, now: number) => {
     if (item.kind === "NO_MODULE") return { label: "No module", variant: "secondary" as const };
+    if (isReleased(item, now)) return { label: "Published", variant: "success" as const };
     if (!item.scheduledAt) return { label: "Date TBA", variant: "secondary" as const };
-    return new Date(item.scheduledAt).getTime() <= now
-        ? { label: "Published", variant: "success" as const }
-        : { label: "Upcoming", variant: "warning" as const };
+    return { label: "Upcoming", variant: "warning" as const };
 };
+
+/**
+ * The outline as students receive it: no hidden weeks, and on a bootcamp
+ * course no hidden items. The server filters the same way. This is for the
+ * staff's "Student view", which starts from everything.
+ */
+export const studentViewOf = (weeks: OutlineWeek[]): OutlineWeek[] =>
+    weeks.filter((week) => !week.isHidden).map((week) => ({ ...week, items: week.items.filter((item) => item.release !== "HIDDEN") }));
 
 export { weekLabelFor };
 
@@ -59,17 +74,16 @@ const groupByDay = (items: OutlineItem[]) => {
     return groups;
 };
 
+/** A dated item still to come — not one already published ahead of its date. */
+export const isStillToCome = (item: OutlineItem, now: number) =>
+    !isReleased(item, now) && Boolean(item.scheduledAt) && new Date(item.scheduledAt!).getTime() > now;
+
 /** The week a student most likely wants: the first with something still to come. */
 const initialWeekIndex = (weeks: OutlineWeek[], now: number) => {
-    const upcoming = weeks.findIndex((week) =>
-        week.items.some((item) => item.scheduledAt && new Date(item.scheduledAt).getTime() > now),
-    );
+    const upcoming = weeks.findIndex((week) => week.items.some((item) => isStillToCome(item, now)));
     if (upcoming !== -1) return upcoming;
     return Math.max(0, weeks.length - 1);
 };
-
-const isReleased = (item: OutlineItem, now: number) =>
-    Boolean(item.scheduledAt) && new Date(item.scheduledAt!).getTime() <= now;
 
 /** A week's modules and practice days (not its "no module" days), and how many of them are out. */
 export const weekCounts = (week: OutlineWeek, now: number) => {

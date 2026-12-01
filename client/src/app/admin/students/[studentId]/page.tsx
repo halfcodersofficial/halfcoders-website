@@ -18,6 +18,7 @@ import {
     ShieldAlert,
     Trash2,
     UserPlus,
+    ZoomIn,
 } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -42,6 +43,7 @@ import { BackButton } from "@/components/ui/back-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { PhotoViewer } from "@/components/ui/photo-viewer";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getApiErrorMessage } from "@/lib/httpClient";
 import { cn, formatBDT, formatDate } from "@/lib/utils";
@@ -185,112 +187,51 @@ function StudentHero({
 
     return (
         <Card className="overflow-hidden shadow-card">
-            <div className="editor relative h-24 overflow-hidden border-b border-editor-line sm:h-28" aria-hidden>
-                <span className="bg-grid bg-grid-fade absolute inset-0" />
-                <p className="relative px-6 pt-4 text-right font-mono text-xs text-syn-comment">{"// "}Student profile</p>
+            {/* A slim editor title bar, for decoration only: the heading is the name below. */}
+            <div className="editor relative flex h-9 items-center overflow-hidden border-b border-editor-line px-6" aria-hidden>
+                <span className="bg-grid absolute inset-0" />
+                <p className="relative font-mono text-xs text-syn-comment">{"// "}Student profile</p>
             </div>
-            <CardContent className="flex flex-col gap-5 p-6 pt-0 sm:flex-row sm:items-start sm:gap-6">
-                {/* Only the photo rises into the banner — in their profile's completion ring, as on the student's own profile. */}
-                <div className="relative z-10 -mt-16 w-fit shrink-0 sm:-mt-18">
-                    <span className="grid rounded-full bg-card p-1.5 shadow-card">
-                        <ProgressRing value={profile.completionPercent} size={136} stroke={5} fillIn>
-                            <Avatar src={student.image} name={student.name} size={116} />
-                        </ProgressRing>
-                    </span>
-                    <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-sm border border-border bg-card px-2 py-0.5 text-[11px] font-semibold shadow-card">
-                        Profile {profile.completionPercent}%
-                    </span>
-                </div>
 
-                {/* Name, ID and actions start under the banner, so nothing hides behind it. */}
-                <div className="min-w-0 flex-1 space-y-3 sm:pt-5">
-                    <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
-                        <div className="min-w-0 space-y-2">
-                            <div className="flex flex-wrap items-center gap-2">
-                                <h1 className="text-2xl font-bold wrap-break-word sm:text-3xl">{student.name}</h1>
-                                <StatusPill kind="user" value={student.status} />
-                                {!student.emailVerified && <Badge variant="warning">Email unverified</Badge>}
-                                {access && access.risk.level !== "low" && (
-                                    <button
-                                        type="button"
-                                        onClick={onDevices}
-                                        title="See where this account is used from"
-                                        className={cn(
-                                            "inline-flex items-center gap-1 rounded-sm px-2 py-0.5 font-mono text-[0.7rem] font-medium leading-5 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                            access.risk.level === "high" ? "bg-destructive/10 text-destructive-ink" : "bg-warning/10 text-warning-ink",
-                                        )}
-                                    >
-                                        <ShieldAlert className="size-3" aria-hidden />
-                                        {access.risk.level === "high" ? "Possible account sharing" : "Sign-ins worth a look"}
-                                    </button>
-                                )}
-                            </div>
+            <CardContent className="flex flex-col gap-5 p-6 sm:flex-row sm:items-center sm:gap-7">
+                <StudentPhoto name={student.name} image={student.image} completion={profile.completionPercent} />
 
-                            {student.studentId && (
+                <div className="min-w-0 flex-1 space-y-3">
+                    <div className="min-w-0 space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <h1 className="text-2xl font-bold wrap-break-word sm:text-3xl">{student.name}</h1>
+                            <StatusPill kind="user" value={student.status} />
+                            {!student.emailVerified && <Badge variant="warning">Email unverified</Badge>}
+                            {access && access.risk.level !== "low" && (
                                 <button
                                     type="button"
-                                    onClick={() => void copyId()}
-                                    title="Copy student ID"
-                                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary/50 px-2 py-0.5 font-mono text-xs font-semibold tracking-wide transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    onClick={onDevices}
+                                    title="See where this account is used from"
+                                    className={cn(
+                                        "inline-flex items-center gap-1 rounded-sm px-2 py-0.5 font-mono text-[0.7rem] font-medium leading-5 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                                        access.risk.level === "high" ? "bg-destructive/10 text-destructive-ink" : "bg-warning/10 text-warning-ink",
+                                    )}
                                 >
-                                    {student.studentId}
-                                    <Copy className="size-3 text-muted-foreground" aria-hidden />
+                                    <ShieldAlert className="size-3" aria-hidden />
+                                    {access.risk.level === "high" ? "Possible account sharing" : "Sign-ins worth a look"}
                                 </button>
                             )}
                         </div>
 
-                        <div className="flex flex-wrap gap-2 xl:shrink-0 xl:justify-end">
-                            <Button size="sm" onClick={onEnroll} disabled={!isActive}>
-                                <UserPlus /> Enrol in a course
-                            </Button>
-                            <Button asChild variant="outline" size="sm">
-                                <Link href={`/admin/students/${student.id}/activity`}>
-                                    <Activity /> Activity
-                                </Link>
-                            </Button>
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                isLoading={actions.isResetting(student.id)}
-                                onClick={() => void actions.resetPassword(student)}
+                        {student.studentId && (
+                            <button
+                                type="button"
+                                onClick={() => void copyId()}
+                                title="Copy student ID"
+                                className="inline-flex items-center gap-1.5 rounded-md border border-border bg-secondary/50 px-2 py-0.5 font-mono text-xs font-semibold tracking-wide transition-colors hover:border-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
-                                <KeyRound /> Reset password
-                            </Button>
-                            {isActive ? (
-                                <Button
-                                    variant="outline"
-                                    size="sm"
-                                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                                    isLoading={actions.isChangingStatus(student.id)}
-                                    onClick={() => void actions.block(student)}
-                                >
-                                    <Ban /> Block
-                                </Button>
-                            ) : (
-                                <Button
-                                    variant="outline"
-                                    size="sm"
-                                    isLoading={actions.isChangingStatus(student.id)}
-                                    onClick={() => actions.reactivate(student)}
-                                >
-                                    <CheckCircle2 /> Reactivate
-                                </Button>
-                            )}
-                            {actions.canDelete && (
-                                <Button
-                                    variant="outline"
-                                    size="sm"
-                                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                                    isLoading={actions.isDeleting(student.id)}
-                                    onClick={() => void actions.remove(student, () => router.replace("/admin/students"))}
-                                >
-                                    <Trash2 /> Delete
-                                </Button>
-                            )}
-                        </div>
+                                {student.studentId}
+                                <Copy className="size-3 text-muted-foreground" aria-hidden />
+                            </button>
+                        )}
                     </div>
 
-                    <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted-foreground">
+                    <p className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm text-muted-foreground">
                         {student.email && (
                             <Fact icon={Mail}>
                                 <a href={`mailto:${student.email}`} className="truncate hover:text-foreground hover:underline">
@@ -336,7 +277,102 @@ function StudentHero({
                     {student.bio}
                 </p>
             )}
+
+            {/* Everyday actions on the left. Block and Delete sit apart on the right,
+                so a slip can't hit them in place of the button next to them. */}
+            <div className="flex flex-wrap items-center gap-2 border-t border-border bg-surface/60 px-6 py-3">
+                <Button size="sm" onClick={onEnroll} disabled={!isActive}>
+                    <UserPlus /> Enrol in a course
+                </Button>
+                <Button asChild variant="outline" size="sm">
+                    <Link href={`/admin/students/${student.id}/activity`}>
+                        <Activity /> Activity
+                    </Link>
+                </Button>
+                <Button variant="outline" size="sm" isLoading={actions.isResetting(student.id)} onClick={() => void actions.resetPassword(student)}>
+                    <KeyRound /> Reset password
+                </Button>
+
+                <div className="flex flex-wrap gap-2 sm:ml-auto">
+                    {isActive ? (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            isLoading={actions.isChangingStatus(student.id)}
+                            onClick={() => void actions.block(student)}
+                        >
+                            <Ban /> Block
+                        </Button>
+                    ) : (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            isLoading={actions.isChangingStatus(student.id)}
+                            onClick={() => actions.reactivate(student)}
+                        >
+                            <CheckCircle2 /> Reactivate
+                        </Button>
+                    )}
+                    {actions.canDelete && (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            isLoading={actions.isDeleting(student.id)}
+                            onClick={() => void actions.remove(student, () => router.replace("/admin/students"))}
+                        >
+                            <Trash2 /> Delete
+                        </Button>
+                    )}
+                </div>
+            </div>
         </Card>
+    );
+}
+
+/**
+ * Their photo in their profile's completion ring, with the percentage spelled
+ * out underneath. A click on the photo opens it large. Initials stay as they
+ * are, since there's nothing bigger to show.
+ */
+function StudentPhoto({ name, image, completion }: { name: string; image: string | null; completion: number }) {
+    const [viewing, setViewing] = useState(false);
+
+    const ring = (
+        <ProgressRing value={completion} size={128} stroke={4} fillIn>
+            <Avatar src={image} name={name} size={108} />
+        </ProgressRing>
+    );
+
+    return (
+        <div className="flex w-fit shrink-0 flex-col items-center gap-2">
+            {image ? (
+                <button
+                    type="button"
+                    onClick={() => setViewing(true)}
+                    title="View photo"
+                    aria-label={`View ${name}'s photo`}
+                    className="group relative cursor-zoom-in rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+                >
+                    {ring}
+                    {/* Covers the photo inside the ring, not the ring itself. */}
+                    <span
+                        className="pointer-events-none absolute inset-2.5 grid place-items-center rounded-full bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+                        aria-hidden
+                    >
+                        <ZoomIn className="size-6" />
+                    </span>
+                </button>
+            ) : (
+                ring
+            )}
+            <p className="whitespace-nowrap text-xs text-muted-foreground">
+                Profile <span className="font-semibold tabular-nums text-foreground">{completion}%</span> complete
+            </p>
+
+            {image && <PhotoViewer src={image} alt={name} open={viewing} onOpenChange={setViewing} />}
+        </div>
     );
 }
 

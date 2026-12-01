@@ -363,10 +363,16 @@ export default function AdminCoursesPage() {
                                             className="object-cover"
                                             fallback={<BookOpen className="size-8 text-muted-foreground" />}
                                         />
+                                        {/* Solid fills: the default /10 tints let the thumbnail's own
+                                            printed text show through and the tag becomes unreadable. */}
                                         {(course.isFeatured || course.isPopular) && (
                                             <div className="absolute left-3 top-3 flex flex-wrap gap-1.5">
-                                                {course.isFeatured && <Badge variant="warning">Featured</Badge>}
-                                                {course.isPopular && <Badge variant="default">Popular</Badge>}
+                                                {course.isFeatured && (
+                                                    <Badge className="border-black/10 bg-warning text-warning-foreground shadow-md">Featured</Badge>
+                                                )}
+                                                {course.isPopular && (
+                                                    <Badge className="border-black/10 bg-primary text-primary-foreground shadow-md">Popular</Badge>
+                                                )}
                                             </div>
                                         )}
                                     </Link>

@@ -295,6 +295,19 @@ enum OutlineItemKind {
   @@schema("learning")
 }
 
+/// How a bootcamp outline item reaches students. A traditional item uses its
+/// `isPublished` switch instead.
+enum OutlineItemRelease {
+  /// Shows as published once its planned time passes.
+  ON_DATE
+  /// Published by hand, ahead of its date (or with none set).
+  PUBLISHED
+  /// Kept off the student outline, whatever its date says.
+  HIDDEN
+
+  @@schema("learning")
+}
+
 /// How a coupon takes money off: a share of the price, or a fixed amount.
 enum CouponKind {
   PERCENT

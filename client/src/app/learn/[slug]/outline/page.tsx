@@ -7,6 +7,7 @@ import { useParams } from "next/navigation";
 import OutlineSchedule, {
     DayLeaf,
     formatItemTime,
+    isStillToCome,
     OUTLINE_KIND_META,
     relativeTime,
     weekCounts,
@@ -330,9 +331,8 @@ function AtAGlance({ data, now }: { data: CourseOutline; now: number }) {
         { total: 0, released: 0 },
     );
 
-    const next = items.find(
-        ({ item }) => item.kind !== "NO_MODULE" && item.scheduledAt && new Date(item.scheduledAt).getTime() > now,
-    );
+    // Something published ahead of its date is already out, so it isn't "next".
+    const next = items.find(({ item }) => item.kind !== "NO_MODULE" && isStillToCome(item, now));
 
     const stats = [
         { label: `${data.course.milestoneLabel}s`, value: String(data.weeks.length) },

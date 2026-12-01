@@ -23,7 +23,12 @@ export const createOutlineWeekZodSchema = z.object({
 
 export const updateOutlineWeekZodSchema = z.object({
     title: optionalText(160).nullable().optional(),
+    /// Keeps the whole week off the student outline. Either course type.
+    isHidden: z.boolean().optional(),
 });
+
+/// Bootcamp only — see `assertFitsCourseType`.
+const release = z.enum(["ON_DATE", "PUBLISHED", "HIDDEN"]);
 
 export const reorderOutlineWeeksZodSchema = z.object({
     /// The complete ordered list — same contract as the milestone reorder.
@@ -45,7 +50,7 @@ export const createOutlineItemZodSchema = z.object({
     mode: classMode,
 });
 
-/// Traditional only. Omit the week to publish every draft in the outline.
+/// Omit the week to publish everything waiting in the outline.
 export const publishAllOutlineItemsZodSchema = z.object({
     weekId: z.string().trim().min(1).optional(),
 });
@@ -58,5 +63,6 @@ export const updateOutlineItemZodSchema = z.object({
     note: optionalText(500).nullable().optional(),
     scheduledAt: z.coerce.date().nullable().optional(),
     isPublished: z.boolean().optional(),
+    release: release.optional(),
     mode: classMode,
 });

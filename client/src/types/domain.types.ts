@@ -472,6 +472,7 @@ export interface CourseLearning {
  * the real module it names is doing.
  */
 export type OutlineItemKind = "MODULE" | "PRACTICE" | "NO_MODULE";
+export type OutlineItemRelease = "ON_DATE" | "PUBLISHED" | "HIDDEN";
 
 export interface OutlineItem {
     id: string;
@@ -480,8 +481,10 @@ export interface OutlineItem {
     note: string | null;
     /** Bootcamp only. Null while the date is still to be announced. */
     scheduledAt: string | null;
-    /** Traditional only — a bootcamp item's status comes from its date. */
+    /** Traditional only — a bootcamp item's status comes from `release`. */
     isPublished: boolean;
+    /** Bootcamp only: live on its date, published by hand ahead of it, or hidden from students. */
+    release: OutlineItemRelease;
     /** Online or offline, on a course that runs both — null anywhere else, or not marked. */
     mode: ClassMode | null;
 }
@@ -491,6 +494,8 @@ export interface OutlineWeek {
     /** Optional theme; the week is always labelled by position ("Week 03"). */
     title: string | null;
     order: number;
+    /** Kept off the student outline, everything in it included. Never true in what students receive. */
+    isHidden: boolean;
     items: OutlineItem[];
 }
 

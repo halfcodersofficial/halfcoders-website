@@ -8,7 +8,7 @@ import { assertModuleUnlocked, requireCourseAccess } from "../../utils/courseAcc
 import { isSequentialLearningEnabled } from "../../utils/platformSettings";
 import { PRACTICE_COURSE_FILTER } from "../../utils/weekItems";
 import { formatDuration } from "../../utils/youtube";
-import { outlineWeekSelect } from "../outline/outline.service";
+import { outlineWeekSelect, studentWeeksWhere } from "../outline/outline.service";
 
 /** An assignment's or practice day's lesson, as the player shows it. */
 const MATERIAL_SELECT = {
@@ -341,9 +341,9 @@ const getCourseOutline = async (user: IRequestUser, slug: string) => {
             ? prisma.enrollment.findUnique({ where: { id: enrollment.id }, select: { status: true } })
             : null,
         prisma.outlineWeek.findMany({
-            where: { courseId: course.id },
+            where: studentWeeksWhere(course.id),
             orderBy: { order: "asc" },
-            select: outlineWeekSelect(course.courseType, isTraditional),
+            select: outlineWeekSelect(course.courseType, true),
         }),
     ]);
 
