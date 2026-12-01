@@ -406,6 +406,17 @@
     font-family: var(--font-heading);
   }
 
+  /* A strip that scrolls sideways (tabs, filters, a wide table) holds its own
+     absolutely-placed children. Without this, a 1px screen-reader label in a
+     tab past the right edge is positioned against the page instead, escapes
+     the strip's scroll and widens the whole page on a phone. In the base
+     layer, so a strip that sets its own position still wins. */
+  .overflow-x-auto,
+  .overflow-x-scroll,
+  .overflow-auto {
+    position: relative;
+  }
+
   :focus-visible {
     @apply outline-2 outline-offset-2 outline-ring;
   }

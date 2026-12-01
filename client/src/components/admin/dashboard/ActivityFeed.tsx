@@ -203,13 +203,16 @@ export default function ActivityFeed({ data, className }: { data: AdminDashboard
                                 </span>
                                 <span className="min-w-0 flex-1">
                                     <span className="block text-sm leading-snug text-muted-foreground [&_strong]:text-foreground">{event.text}</span>
-                                    <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+                                    {/* Wraps, so a long course name takes its own line on a phone instead of being cut to a few letters. */}
+                                    <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
                                         {event.course && (
                                             <>
-                                                <span className="truncate" title={event.course}>
+                                                <span className="max-w-full truncate" title={event.course}>
                                                     {event.course}
                                                 </span>
-                                                <span aria-hidden>·</span>
+                                                <span aria-hidden className="max-sm:hidden">
+                                                    ·
+                                                </span>
                                             </>
                                         )}
                                         <time dateTime={event.at} title={formatDateTime(event.at)} className="shrink-0 font-mono text-[0.7rem]">

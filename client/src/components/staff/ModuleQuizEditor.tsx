@@ -878,7 +878,7 @@ function AssignmentQuizHeader({ courseId, assignmentId, area }: { courseId: stri
                         {course?.milestoneLabel ?? "Milestone"} {String(milestone.order).padStart(2, "0")} · Assignment · Quiz
                     </p>
                 )}
-                <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">{assignment?.title ?? "Assignment"}</h1>
+                <h1 className="text-2xl font-bold tracking-tight wrap-break-word sm:text-3xl">{assignment?.title ?? "Assignment"}</h1>
             </div>
         </header>
     );

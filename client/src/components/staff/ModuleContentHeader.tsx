@@ -64,14 +64,14 @@ export default function ModuleContentHeader({
             )}
 
             <div className="flex flex-wrap items-start gap-3">
-                <div className="min-w-0 flex-1">
+                <div className="min-w-[min(100%,18rem)] flex-1">
                     {current && (
                         <p className="text-xs font-semibold font-mono uppercase tracking-wider text-primary">
                             {milestoneLabel} {pad(current.milestone.order)} · {moduleLabel} {pad(current.courseModule.order)}
                             {onQuiz && " · Quiz"}
                         </p>
                     )}
-                    <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">{current?.courseModule.title ?? moduleLabel}</h1>
+                    <h1 className="text-2xl font-bold tracking-tight wrap-break-word sm:text-3xl">{current?.courseModule.title ?? moduleLabel}</h1>
                     {current && (
                         <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                             <span

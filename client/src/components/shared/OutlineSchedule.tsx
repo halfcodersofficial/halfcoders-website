@@ -102,13 +102,24 @@ const weekRange = (week: OutlineWeek) => {
 };
 
 /** A date as a tear-off calendar leaf: weekday, a large day number, the month. */
-export function DayLeaf({ date, isToday = false, tone = "light" }: { date: Date | null; isToday?: boolean; tone?: "light" | "dark" }) {
+export function DayLeaf({
+    date,
+    isToday = false,
+    tone = "light",
+    className,
+}: {
+    date: Date | null;
+    isToday?: boolean;
+    tone?: "light" | "dark";
+    className?: string;
+}) {
     return (
         <div
             className={cn(
                 "flex w-16 shrink-0 flex-col items-center overflow-hidden rounded-xl text-center shadow-sm",
                 tone === "dark" ? "bg-white/10 ring-1 ring-white/15" : "border border-border bg-card",
                 isToday && "border-transparent ring-2 ring-primary",
+                className,
             )}
         >
             <span
@@ -340,26 +351,27 @@ function DatedSchedule({ weeks, weekLabel }: { weeks: OutlineWeek[]; weekLabel: 
                                 return (
                                     <li key={group.key}>
                                         {nowBefore && (
-                                            <div className="flex items-center gap-3 pb-5 pl-17">
+                                            <div className="flex items-center gap-3 pb-5 pl-15 sm:pl-17">
                                                 <span className="rounded-full bg-brand px-2.5 py-0.5 text-[0.6875rem] font-bold uppercase tracking-wider text-white shadow-sm">
                                                     Now
                                                 </span>
                                                 <span className="h-0.5 flex-1 rounded-full bg-linear-to-r from-primary to-transparent" />
                                             </div>
                                         )}
-                                        <div className="relative grid grid-cols-[4rem_1fr] gap-4 pb-6">
+                                        {/* A slimmer day column on a phone, so the day's items keep the width. */}
+                                        <div className="relative grid grid-cols-[3rem_minmax(0,1fr)] gap-3 pb-6 sm:grid-cols-[4rem_minmax(0,1fr)] sm:gap-4">
                                             {/* The spine, from this day's leaf down to the next. */}
                                             {!isLast && (
                                                 <span
                                                     aria-hidden
                                                     className={cn(
-                                                        "absolute bottom-0 left-8 top-20 w-0.5 -translate-x-1/2 rounded-full",
+                                                        "absolute bottom-0 left-6 top-17 w-0.5 -translate-x-1/2 rounded-full sm:left-8 sm:top-20",
                                                         isPast ? "bg-primary/60" : "bg-border",
                                                     )}
                                                 />
                                             )}
                                             <div className={cn(isPast && !isToday && "opacity-70")}>
-                                                <DayLeaf date={group.date} isToday={isToday} />
+                                                <DayLeaf date={group.date} isToday={isToday} className="max-sm:w-12 max-sm:[&>span:nth-child(2)]:text-xl" />
                                             </div>
                                             <ul className="min-w-0 space-y-2.5">
                                                 {group.items.map((item) => (
@@ -397,9 +409,10 @@ function ScheduleRow({ item, now }: { item: OutlineItem; now: number }) {
                         : "border-primary/20 bg-primary/3",
             )}
         >
+            {/* Left out on a phone: the day leaf beside the card already marks the row. */}
             <span
                 className={cn(
-                    "grid size-10 shrink-0 place-items-center rounded-xl",
+                    "hidden size-10 shrink-0 place-items-center rounded-xl sm:grid",
                     isGap ? "bg-card text-muted-foreground" : released ? "bg-brand text-white shadow-sm" : "bg-primary/10 text-primary",
                 )}
                 aria-hidden
@@ -408,7 +421,15 @@ function ScheduleRow({ item, now }: { item: OutlineItem; now: number }) {
             </span>
 
             <div className="min-w-0 flex-1">
-                <p className={cn("font-semibold leading-snug", isGap && "font-medium")}>{item.title}</p>
+                {/* The badge drops under the title when the two don't fit side by side. */}
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
+                    <p className={cn("min-w-0 flex-1 basis-40 font-semibold leading-snug wrap-break-word", isGap && "font-medium")}>{item.title}</p>
+                    {!isGap && (
+                        <Badge variant={status.variant} className="shrink-0 rounded-full">
+                            {status.label}
+                        </Badge>
+                    )}
+                </div>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                     {meta.label}
                     {when !== null && ` · ${formatItemTime(item.scheduledAt!)}`}
@@ -422,14 +443,8 @@ function ScheduleRow({ item, now }: { item: OutlineItem; now: number }) {
                         </>
                     )}
                 </p>
-                {item.note && <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{item.note}</p>}
+                {item.note && <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground wrap-break-word">{item.note}</p>}
             </div>
-
-            {!isGap && (
-                <Badge variant={status.variant} className="shrink-0 rounded-full">
-                    {status.label}
-                </Badge>
-            )}
         </li>
     );
 }

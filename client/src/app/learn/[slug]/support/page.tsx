@@ -361,7 +361,7 @@ function NowServingBoard({
                         <dt className="text-xs text-white/50">Mentor</dt>
                         <dd className="mt-1.5 flex items-center gap-2 text-sm font-semibold">
                             <Avatar src={session.mentor.image} name={session.mentor.name} size={24} />
-                            <span className="truncate">{session.mentor.name}</span>
+                            <span className="min-w-0 leading-snug wrap-break-word">{session.mentor.name}</span>
                         </dd>
                     </div>
                 </dl>

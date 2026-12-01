@@ -75,7 +75,8 @@ export default function TopCourses({ courses }: { courses: AdminDashboard["topCo
 
                                         <span className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 px-4 py-3.5 sm:px-5 ${COLUMNS}`}>
                                             <span className="flex min-w-0 items-center gap-3">
-                                                <span className="relative aspect-video w-20 shrink-0 overflow-hidden rounded-md border border-border bg-secondary">
+                                                {/* Not on a phone: beside the figures it left the course name ~80px. */}
+                                                <span className="relative hidden aspect-video w-20 shrink-0 overflow-hidden rounded-md border border-border bg-secondary sm:block">
                                                     <SafeImage
                                                         src={course.thumbnail}
                                                         alt=""

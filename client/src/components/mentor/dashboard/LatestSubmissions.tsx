@@ -45,12 +45,13 @@ export default function LatestSubmissions({ submissions }: { submissions: Mentor
                                             <strong className="font-semibold text-foreground">{submission.student.name}</strong> handed in{" "}
                                             <strong className="font-semibold text-foreground">{submission.assignment.title}</strong>
                                         </span>
-                                        <span className="mt-1 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+                                        {/* Wraps, so the course name drops to its own line rather than being cut to a few letters. */}
+                                        <span className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                                             <time dateTime={submission.submittedAt} title={formatDateTime(submission.submittedAt)} className="shrink-0">
                                                 {formatDistanceToNowStrict(new Date(submission.submittedAt), { addSuffix: true })}
                                             </time>
                                             <span className={cn("shrink-0 rounded-sm px-2 py-px font-medium", status.tone)}>{status.label}</span>
-                                            <span className="truncate">{submission.assignment.course.title}</span>
+                                            <span className="max-w-full truncate">{submission.assignment.course.title}</span>
                                         </span>
                                     </span>
                                 </Link>

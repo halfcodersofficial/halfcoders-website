@@ -506,10 +506,11 @@ function Line({ board, now, skipping, onSkip }: { board: QueueBoard; now: number
                                 <span className={cn("w-12 shrink-0 pt-1.5 font-mono text-sm font-semibold tabular-nums", index === 0 ? "text-primary" : "text-muted-foreground")}>
                                     {formatQueueNumber(entry.queueNumber)}
                                 </span>
-                                <Avatar name={entry.student.name} size={32} />
+                                {/* Not on a phone, where it left the name ~100px; the number marks the row. */}
+                                <Avatar name={entry.student.name} size={32} className="max-sm:hidden" />
                                 <div className="min-w-0 flex-1">
-                                    <p className="flex items-baseline gap-2">
-                                        <span className="truncate text-sm font-medium">{entry.student.name}</span>
+                                    <p className="flex flex-wrap items-baseline gap-x-2">
+                                        <span className="text-sm font-medium wrap-break-word">{entry.student.name}</span>
                                         {index === 0 && <span className="shrink-0 text-[0.6875rem] font-semibold font-mono uppercase tracking-wider text-primary">Next</span>}
                                     </p>
                                     <p className="text-xs text-muted-foreground">waiting {wait.text}</p>

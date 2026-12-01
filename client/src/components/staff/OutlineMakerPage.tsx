@@ -770,22 +770,24 @@ function WeekCard({
                         </Button>
                     </form>
                 ) : (
-                    <div className="flex items-center gap-3 sm:gap-4">
+                    <div className="flex items-center gap-2 sm:gap-4">
                         {canDrag && <DragHandle label={label} isSaving={isSavingPosition} />}
                         <p className="w-12 shrink-0 text-center leading-none sm:w-14">
                             <span className="block text-[0.625rem] font-semibold font-mono uppercase tracking-wider text-muted-foreground">{weekLabel}</span>
                             <span className="mt-1 block font-mono text-2xl font-bold tabular-nums text-primary">{String(week.order).padStart(2, "0")}</span>
                         </p>
                         <button type="button" aria-expanded={isOpen} aria-controls={panelId} onClick={onToggle} className="min-w-0 flex-1 text-left">
-                            <span className="flex min-w-0 items-center gap-2">
-                                <span className={cn("truncate font-semibold", !week.title && "text-muted-foreground")}>{week.title ?? "No theme yet"}</span>
+                            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                                <span className={cn("font-semibold wrap-break-word max-sm:line-clamp-3 sm:truncate", !week.title && "text-muted-foreground")}>
+                                    {week.title ?? "No theme yet"}
+                                </span>
                                 {week.isHidden && (
                                     <Badge variant="warning" className="shrink-0">
                                         <EyeOff className="size-3" aria-hidden /> Hidden from students
                                     </Badge>
                                 )}
                             </span>
-                            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                            <span className="mt-0.5 block text-xs text-muted-foreground sm:truncate">
                                 {isSavingPosition ? "Saving the new order…" : counts.length > 0 ? counts.join(" · ") : "Nothing planned yet"}
                             </span>
                         </button>
@@ -898,24 +900,38 @@ function WeekCard({
                                                 ? "text-primary"
                                                 : "text-muted-foreground";
 
+                                    const dayLabel = date?.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+                                    // Students see it now: a traditional draft, or a bootcamp item still waiting for its date.
+                                    const canPublish =
+                                        (isTraditional && !isLeftover && !item.isPublished) ||
+                                        (!isTraditional && !isGap && item.release === "ON_DATE" && !isReleased(item, now));
+                                    const isPublishing = isTraditional
+                                        ? togglePublished.isPending && togglePublished.variables?.itemId === item.id
+                                        : setRelease.isPending && setRelease.variables?.itemId === item.id;
+                                    const publish = () =>
+                                        isTraditional
+                                            ? togglePublished.mutate({ itemId: item.id, next: true })
+                                            : setRelease.mutate({ itemId: item.id, release: "PUBLISHED", done: "Published — students can see it now." });
+                                    const publishTitle = isTraditional ? "Show to students now" : "Show it to students now, before its planned date";
+
                                     return (
                                         <SortableItem
                                             key={item.id}
                                             id={item.id}
                                             as="li"
                                             aria-busy={savingItemId === item.id || undefined}
-                                            className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-3 transition-colors hover:bg-secondary/25 sm:flex-nowrap sm:px-4"
+                                            className="flex items-start gap-2.5 px-3 py-3 transition-colors hover:bg-secondary/25 sm:items-center sm:gap-3 sm:px-4"
                                         >
-                                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                            <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center">
                                                 {/* Bootcamp items live in date order, so dragging one
                                                     moves it into another's date slot — the dates stay
                                                     put. A traditional outline simply moves the row. */}
                                                 {week.items.length > 1 ? <DragHandle label={item.title} isSaving={savingItemId === item.id} /> : <span className="w-2" aria-hidden />}
                                                 {!isTraditional && (
-                                                    <p className="w-20 shrink-0 text-sm tabular-nums">
+                                                    <p className="hidden w-20 shrink-0 text-sm tabular-nums sm:block">
                                                         {date ? (
                                                             <>
-                                                                <span className="block font-medium">{date.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}</span>
+                                                                <span className="block font-medium">{dayLabel}</span>
                                                                 {!isGap && item.scheduledAt && <span className="block text-xs text-muted-foreground">{formatItemTime(item.scheduledAt)}</span>}
                                                             </>
                                                         ) : (
@@ -923,15 +939,24 @@ function WeekCard({
                                                         )}
                                                     </p>
                                                 )}
-                                                <Icon className={cn("size-4 shrink-0", isGap ? "text-muted-foreground/60" : "text-muted-foreground")} aria-hidden />
-                                                <div className="min-w-0">
+                                                <Icon className={cn("hidden size-4 shrink-0 sm:block", isGap ? "text-muted-foreground/60" : "text-muted-foreground")} aria-hidden />
+                                                <div className="min-w-0 flex-1">
+                                                    {/* On a phone the date rides above the title rather than taking a column of its own. */}
+                                                    {!isTraditional && (
+                                                        <p className="mb-0.5 text-xs font-medium tabular-nums text-muted-foreground sm:hidden">
+                                                            {date ? `${dayLabel}${!isGap && item.scheduledAt ? ` · ${formatItemTime(item.scheduledAt)}` : ""}` : "Date TBA"}
+                                                        </p>
+                                                    )}
                                                     {isLeftover ? (
-                                                        <p className="truncate text-sm font-medium">{item.title}</p>
+                                                        <p className="text-sm font-medium wrap-break-word max-sm:line-clamp-2 sm:truncate">{item.title}</p>
                                                     ) : (
                                                         <button
                                                             type="button"
                                                             onClick={() => onEditItem(item)}
-                                                            className={cn("block max-w-full truncate text-left text-sm font-medium hover:underline", isGap && "text-muted-foreground")}
+                                                            className={cn(
+                                                                "max-w-full text-left text-sm font-medium wrap-break-word hover:underline max-sm:line-clamp-2 sm:block sm:truncate",
+                                                                isGap && "text-muted-foreground",
+                                                            )}
                                                         >
                                                             {item.title}
                                                         </button>
@@ -964,36 +989,31 @@ function WeekCard({
                                                             </>
                                                         )}
                                                     </p>
+                                                    {/* A phone keeps the row's right side to Edit and ⋯, so the title has room. */}
+                                                    {canPublish && (
+                                                        <Button
+                                                            size="sm"
+                                                            variant="outline"
+                                                            className="mt-2 h-8 text-primary hover:text-primary sm:hidden"
+                                                            isLoading={isPublishing}
+                                                            title={publishTitle}
+                                                            onClick={publish}
+                                                        >
+                                                            Publish
+                                                        </Button>
+                                                    )}
                                                 </div>
                                             </div>
 
-                                            <div className="ml-auto flex shrink-0 items-center gap-1">
-                                                {isTraditional && !isLeftover && !item.isPublished && (
+                                            <div className="flex shrink-0 items-center gap-1">
+                                                {canPublish && (
                                                     <Button
                                                         size="sm"
                                                         variant="ghost"
-                                                        className="text-primary hover:text-primary"
-                                                        isLoading={togglePublished.isPending && togglePublished.variables?.itemId === item.id}
-                                                        title="Show to students now"
-                                                        onClick={() => togglePublished.mutate({ itemId: item.id, next: true })}
-                                                    >
-                                                        Publish
-                                                    </Button>
-                                                )}
-                                                {!isTraditional && !isGap && item.release === "ON_DATE" && !isReleased(item, now) && (
-                                                    <Button
-                                                        size="sm"
-                                                        variant="ghost"
-                                                        className="text-primary hover:text-primary"
-                                                        isLoading={setRelease.isPending && setRelease.variables?.itemId === item.id}
-                                                        title="Show it to students now, before its planned date"
-                                                        onClick={() =>
-                                                            setRelease.mutate({
-                                                                itemId: item.id,
-                                                                release: "PUBLISHED",
-                                                                done: "Published — students can see it now.",
-                                                            })
-                                                        }
+                                                        className="text-primary hover:text-primary max-sm:hidden"
+                                                        isLoading={isPublishing}
+                                                        title={publishTitle}
+                                                        onClick={publish}
                                                     >
                                                         Publish
                                                     </Button>
