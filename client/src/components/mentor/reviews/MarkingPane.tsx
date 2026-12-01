@@ -279,7 +279,7 @@ export default function MarkingPane({
                 <div className="flex flex-wrap items-center gap-3">
                     <Avatar name={submission.student.name} size={compact ? 36 : 44} />
                     <div className="min-w-0 flex-1">
-                        <h2 className={cn("truncate font-semibold", compact ? "text-base" : "text-lg")}>{submission.student.name}</h2>
+                        <h2 className={cn("font-semibold wrap-break-word", compact ? "text-base" : "text-lg")}>{submission.student.name}</h2>
                         <p className="text-xs text-muted-foreground">
                             Handed in {formatDateTime(submission.submittedAt)}
                             {pending && <span className={cn(wait.days >= 2 && "font-medium text-amber-700 dark:text-amber-400")}> · waiting {wait.text}</span>}

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpDown, BookOpen, CalendarDays, Eye, EyeOff, Globe, History, Layers, Lock, Pencil, Plus, Tag, Trash2, Users } from "lucide-react";
+import { ArrowUpDown, BookOpen, CalendarDays, Eye, EyeOff, Flame, Globe, History, Layers, Lock, Pencil, Plus, Star, Tag, Trash2, Users } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -302,8 +302,9 @@ export default function AdminCoursesPage() {
                 }
                 emptyAction={filtered ? undefined : newCourseButton}
                 controls={
-                    <div className="flex w-full flex-wrap gap-3 sm:w-auto">
-                        <div className="min-w-0 flex-1 sm:w-44 sm:flex-none">
+                    // One per row on a narrow phone, where two side by side cut "Any course status" short.
+                    <div className="grid w-full grid-cols-1 gap-3 min-[26rem]:grid-cols-2 sm:flex sm:w-auto">
+                        <div className="min-w-0 sm:w-44 sm:flex-none">
                             <Select
                                 value={phase}
                                 onChange={(event) => {
@@ -320,7 +321,7 @@ export default function AdminCoursesPage() {
                                 ))}
                             </Select>
                         </div>
-                        <div className="min-w-0 flex-1 sm:w-36 sm:flex-none">
+                        <div className="min-w-0 sm:w-36 sm:flex-none">
                             <Select
                                 value={pricing}
                                 onChange={(event) => {
@@ -363,12 +364,6 @@ export default function AdminCoursesPage() {
                                             className="object-cover"
                                             fallback={<BookOpen className="size-8 text-muted-foreground" />}
                                         />
-                                        {(course.isFeatured || course.isPopular) && (
-                                            <div className="absolute left-3 top-3 flex flex-wrap gap-1.5">
-                                                {course.isFeatured && <Badge variant="warning">Featured</Badge>}
-                                                {course.isPopular && <Badge variant="default">Popular</Badge>}
-                                            </div>
-                                        )}
                                     </Link>
 
                                     <CardContent className="flex flex-1 flex-col gap-3 p-5">
@@ -376,6 +371,18 @@ export default function AdminCoursesPage() {
                                             <StatusPill kind="course" value={course.status} />
                                             <CourseTypeBadge course={course} />
                                             <HiddenBadge course={course} />
+                                            {/* Here, not over the thumbnail: the artwork prints its own
+                                                tags in that corner, and the two collided. */}
+                                            {course.isFeatured && (
+                                                <Badge variant="warning">
+                                                    <Star className="size-3" aria-hidden /> Featured
+                                                </Badge>
+                                            )}
+                                            {course.isPopular && (
+                                                <Badge>
+                                                    <Flame className="size-3" aria-hidden /> Popular
+                                                </Badge>
+                                            )}
                                             <span className="ml-auto">
                                                 <CoursePrice course={course} onEdit={() => setPricingCourse(course)} />
                                             </span>

@@ -335,7 +335,9 @@ const updateCourse = async (courseId: string, payload: Record<string, unknown>, 
  * one off bootcamp drops what only made sense there: pending module,
  * assignment and practice-day releases are cleared — they stay drafts, to
  * publish by hand — and the outline, listed and published by hand from now
- * on, starts from the order and published state its dates were giving it.
+ * on, starts from the order and published state it had: published by hand or
+ * by its date stays published, hidden stays hidden, and `release` goes back
+ * to its default, since `isPublished` carries the state from here on.
  */
 const dropScheduling = async (tx: Prisma.TransactionClient, courseId: string) => {
     const pending = { courseId, isPublished: false, releaseAt: { not: null } };
@@ -346,7 +348,12 @@ const dropScheduling = async (tx: Prisma.TransactionClient, courseId: string) =>
     await tx.$executeRaw`
         UPDATE "learning"."outline_item" AS i
         SET "position" = ranked.rn,
-            "isPublished" = (i."scheduledAt" IS NOT NULL AND i."scheduledAt" <= NOW())
+            "isPublished" = CASE i."release"
+                WHEN 'PUBLISHED' THEN true
+                WHEN 'HIDDEN' THEN false
+                ELSE (i."scheduledAt" IS NOT NULL AND i."scheduledAt" <= NOW())
+            END,
+            "release" = 'ON_DATE'
         FROM (
             SELECT "id", ROW_NUMBER() OVER (
                 PARTITION BY "weekId" ORDER BY "scheduledAt" ASC NULLS LAST, "createdAt" ASC

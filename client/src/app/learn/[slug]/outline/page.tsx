@@ -7,6 +7,7 @@ import { useParams } from "next/navigation";
 import OutlineSchedule, {
     DayLeaf,
     formatItemTime,
+    isStillToCome,
     OUTLINE_KIND_META,
     relativeTime,
     weekCounts,
@@ -330,9 +331,8 @@ function AtAGlance({ data, now }: { data: CourseOutline; now: number }) {
         { total: 0, released: 0 },
     );
 
-    const next = items.find(
-        ({ item }) => item.kind !== "NO_MODULE" && item.scheduledAt && new Date(item.scheduledAt).getTime() > now,
-    );
+    // Something published ahead of its date is already out, so it isn't "next".
+    const next = items.find(({ item }) => item.kind !== "NO_MODULE" && isStillToCome(item, now));
 
     const stats = [
         { label: `${data.course.milestoneLabel}s`, value: String(data.weeks.length) },
@@ -361,16 +361,19 @@ function AtAGlance({ data, now }: { data: CourseOutline; now: number }) {
             )}
 
             <dl
+                // Two to a row on a phone, where four in a line left each label ~60px.
+                // Hairlines are the 1px gap showing the border colour through, so a
+                // wrapped grid draws no stray edge.
                 className={cn(
-                    "grid divide-x divide-border overflow-hidden rounded-2xl border border-border bg-card shadow-card",
-                    stats.length === 4 ? "grid-cols-4" : stats.length === 3 ? "grid-cols-3" : "grid-cols-2",
+                    "grid gap-px overflow-hidden rounded-2xl border border-border bg-border shadow-card",
+                    stats.length === 4 ? "grid-cols-2 sm:grid-cols-4" : stats.length === 3 ? "grid-cols-3" : "grid-cols-2",
                     !next && "lg:flex-1",
                 )}
             >
                 {stats.map((stat) => (
-                    <div key={stat.label} className="flex min-w-0 flex-col justify-center px-3 py-3 sm:px-5 sm:py-4">
+                    <div key={stat.label} className="flex min-w-0 flex-col justify-center bg-card px-3 py-3 sm:px-5 sm:py-4">
                         <dd className="text-xl font-bold leading-tight tracking-tight tabular-nums sm:text-2xl">{stat.value}</dd>
-                        <dt className="mt-0.5 truncate text-xs text-muted-foreground">{stat.label}</dt>
+                        <dt className="mt-0.5 text-xs leading-snug text-muted-foreground sm:truncate">{stat.label}</dt>
                     </div>
                 ))}
             </dl>

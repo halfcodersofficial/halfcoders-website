@@ -39,8 +39,10 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
     const mode = TOGGLE_ROUTES[pathname];
 
     return (
-        <div className="grid min-h-dvh bg-background lg:grid-cols-2">
-            <div className="relative flex flex-col px-5 py-8 sm:px-10 lg:px-16 lg:py-10">
+        // grid-cols-1, not the implicit column: that one grows to fit a long
+        // unbroken line (the sign-in screen's status log) and runs off a phone.
+        <div className="grid min-h-dvh grid-cols-1 bg-background lg:grid-cols-2">
+            <div className="relative flex min-w-0 flex-col px-5 py-8 sm:px-10 lg:px-16 lg:py-10">
                 <div aria-hidden className="bg-grid bg-grid-fade pointer-events-none absolute inset-0 opacity-70" />
 
                 <Link href="/" className="relative inline-flex w-fit items-center rounded-md" aria-label="Half Coders home">

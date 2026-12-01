@@ -88,9 +88,9 @@ export default function HandInHistory({ submissionId }: { submissionId: string }
 
             <header className="flex flex-wrap items-center gap-4 animate-in fade-in duration-500 motion-reduce:animate-none">
                 <Avatar src={data.student.image} name={data.student.name} size={52} />
-                <div className="min-w-0 flex-1">
+                <div className="min-w-[min(100%,18rem)] flex-1">
                     <ConsoleEyebrow />
-                    <h1 className="truncate text-2xl font-bold tracking-tight">{data.student.name}</h1>
+                    <h1 className="text-2xl font-bold tracking-tight wrap-break-word">{data.student.name}</h1>
                     <p className="mt-0.5 text-sm text-muted-foreground">
                         <span className="font-medium text-foreground">{data.assignment.title}</span> · {data.assignment.course.title} ·{" "}
                         {data.assignment.course.milestoneLabel} {pad2(data.assignment.milestone.order)}

@@ -22,13 +22,17 @@ import { toast } from "sonner";
 import { z } from "zod";
 import OutlineSchedule, {
     formatItemTime,
+    isReleased,
+    isStillToCome,
     OUTLINE_KIND_META,
     outlineItemStatus,
+    studentViewOf,
     weekLabelFor,
 } from "@/components/shared/OutlineSchedule";
 import RowActions from "@/components/admin/RowActions";
 import CurriculumClosedNotice from "@/components/staff/CurriculumClosedNotice";
 import { BackButton } from "@/components/ui/back-button";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DateTimeInput, localDateTimeToISO, toLocalDateTimeValue } from "@/components/ui/date-time";
 import { FormField, RequiredLegend } from "@/components/ui/form";
@@ -48,7 +52,7 @@ import { cn } from "@/lib/utils";
 import { optionalDateTimeField, optionalTextField, textField } from "@/lib/validation";
 import { curriculumAuthoring } from "@/services/curriculum";
 import type { ClassMode } from "@/types/api.types";
-import type { OutlineItem, OutlineItemKind, OutlineWeek } from "@/types/domain.types";
+import type { OutlineItem, OutlineItemKind, OutlineItemRelease, OutlineWeek } from "@/types/domain.types";
 
 const KINDS: OutlineItemKind[] = ["MODULE", "PRACTICE", "NO_MODULE"];
 
@@ -109,6 +113,14 @@ const redealDates = (items: OutlineItem[], orderedIds: string[]): OutlineItem[] 
 /** Items still hidden from students — a traditional outline's only, so a leftover isn't one. */
 const draftsIn = (week: OutlineWeek) =>
     week.items.filter((item) => !item.isPublished && !isBootcampLeftover(item, true)).length;
+
+/**
+ * A bootcamp week's items still waiting for their date (or for one to be set),
+ * which "Publish all now" would put out. Hidden ones aren't waiting: they were
+ * hidden on purpose. A no-module day has nothing to publish.
+ */
+const waitingIn = (week: OutlineWeek, now: number) =>
+    week.items.filter((item) => item.kind !== "NO_MODULE" && item.release === "ON_DATE" && !isReleased(item, now)).length;
 
 /** A traditional outline's reorder — undated, so the items simply move. */
 const reorderById = (items: OutlineItem[], orderedIds: string[]): OutlineItem[] => {
@@ -207,7 +219,8 @@ export default function OutlineMakerPage({ courseId, area }: { courseId: string;
         onError: (err) => toast.error(getApiErrorMessage(err, "Couldn't copy the modules.")),
     });
 
-    // Traditional only. With a week, publishes just that week's drafts.
+    // With a week, publishes just that week's: drafts on a traditional outline,
+    // items still waiting for their date on a bootcamp one.
     const publishAll = useMutation({
         mutationFn: ({ weekId }: { weekId?: string }) => curriculumAuthoring.publishAllOutlineItems(courseId, weekId),
         onSuccess: async ({ count }) => {
@@ -221,11 +234,14 @@ export default function OutlineMakerPage({ courseId, area }: { courseId: string;
         onError: (err) => toast.error(getApiErrorMessage(err, "Couldn't publish those.")),
     });
 
-    const confirmPublishAll = async (drafts: number, scope: string, weekId?: string) => {
+    const confirmPublishAll = async (count: number, scope: string, weekId?: string) => {
+        const items = count === 1 ? "item" : "items";
         if (
             await confirmAction({
-                title: `Publish ${drafts} draft ${drafts === 1 ? "item" : "items"}${scope}?`,
-                text: "Students see them right away. Real modules aren't affected.",
+                title: isTraditional ? `Publish ${count} draft ${items}${scope}?` : `Publish ${count} ${items}${scope} now?`,
+                text: isTraditional
+                    ? "Students see them right away. Real modules aren't affected."
+                    : "Students see them as published right away, before their planned dates. Hidden items stay hidden, and real modules aren't affected.",
                 confirmText: "Publish",
                 tone: "default",
             })
@@ -332,11 +348,14 @@ export default function OutlineMakerPage({ courseId, area }: { courseId: string;
     const draftCount = isTraditional ? weeks.reduce((sum, week) => sum + draftsIn(week), 0) : 0;
     const canCopy = weeks.length === 0 && (course?._count.milestones ?? 0) > 0;
 
+    // Bootcamp figures count what students can see: modules and practice days,
+    // minus anything hidden on its own or inside a hidden week.
     const now = Date.now();
-    const allItems = weeks.flatMap((week) => week.items);
-    const dated = allItems.filter((item) => item.kind !== "NO_MODULE" && item.scheduledAt);
-    const gone = dated.filter((item) => new Date(item.scheduledAt!).getTime() <= now).length;
-    const nextUp = dated.filter((item) => new Date(item.scheduledAt!).getTime() > now).sort((a, b) => a.scheduledAt!.localeCompare(b.scheduledAt!))[0];
+    const planned = weeks.flatMap((week) => week.items.filter((item) => item.kind !== "NO_MODULE").map((item) => ({ item, week })));
+    const shown = planned.filter(({ item, week }) => !week.isHidden && item.release !== "HIDDEN").map(({ item }) => item);
+    const hiddenCount = planned.length - shown.length;
+    const gone = shown.filter((item) => isReleased(item, now)).length;
+    const nextUp = shown.filter((item) => isStillToCome(item, now)).sort((a, b) => a.scheduledAt!.localeCompare(b.scheduledAt!))[0];
 
     return (
         <div className="w-full space-y-6">
@@ -354,7 +373,10 @@ export default function OutlineMakerPage({ courseId, area }: { courseId: string;
                                     order you drag them.
                                 </>
                             ) : (
-                                <>The schedule students read after enrolling. An item shows as published once its planned time passes.</>
+                                <>
+                                    The schedule students read after enrolling. An item shows as published once its planned time passes, or right away if you
+                                    publish it. Anything you hide stays off their outline.
+                                </>
                             )}{" "}
                             A plan only: it never publishes or moves a real {(course?.moduleLabel ?? "module").toLowerCase()} — that lives in the{" "}
                             <Link href={routes.modules} className="font-medium text-primary hover:underline">
@@ -411,7 +433,7 @@ export default function OutlineMakerPage({ courseId, area }: { courseId: string;
                     </>
                 ) : (
                     <>
-                        <OutlineFigure label="Gone live" value={gone} hint={`of ${dated.length} dated`} />
+                        <OutlineFigure label="Gone live" value={gone} hint={`of ${shown.length}${hiddenCount ? ` · ${hiddenCount} hidden` : ""}`} />
                         <OutlineFigure
                             label="Next up"
                             value={nextUp ? new Date(nextUp.scheduledAt!).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : "—"}
@@ -423,10 +445,10 @@ export default function OutlineMakerPage({ courseId, area }: { courseId: string;
 
             {view === "preview" && isTraditional ? (
                 // The syllabus brings its own week cards, as on the student page.
-                <OutlineSchedule weeks={weeks} weekLabel={weekLabel} moduleLabel={course?.moduleLabel} undated />
+                <OutlineSchedule weeks={studentViewOf(weeks)} weekLabel={weekLabel} moduleLabel={course?.moduleLabel} undated />
             ) : view === "preview" ? (
                 <div className="rounded-card border border-border bg-card p-5 shadow-card sm:p-6">
-                    <OutlineSchedule weeks={weeks} weekLabel={weekLabel} />
+                    <OutlineSchedule weeks={studentViewOf(weeks)} weekLabel={weekLabel} />
                 </div>
             ) : weeks.length === 0 ? (
                 <div className="rounded-card border border-dashed border-border px-6 py-14 text-center">
@@ -519,7 +541,11 @@ export default function OutlineMakerPage({ courseId, area }: { courseId: string;
                                 onAddItem={(kind) => openItemModal({ mode: "add", weekId: week.id, kind })}
                                 onEditItem={(item) => openItemModal({ mode: "edit", item, weekId: week.id })}
                                 onPublishAll={() =>
-                                    confirmPublishAll(draftsIn(week), ` in ${weekLabelFor(week, weekLabel)}`, week.id)
+                                    confirmPublishAll(
+                                        isTraditional ? draftsIn(week) : waitingIn(week, Date.now()),
+                                        ` in ${weekLabelFor(week, weekLabel)}`,
+                                        week.id,
+                                    )
                                 }
                                 isPublishingAll={publishAll.isPending && publishAll.variables?.weekId === week.id}
                                 publishAllLocked={publishAll.isPending}
@@ -617,7 +643,7 @@ function WeekCard({
     onReorderItems: (orderedIds: string[], movedId: string) => void;
     onAddItem: (kind: OutlineItemKind) => void;
     onEditItem: (item: OutlineItem) => void;
-    /** Traditional only — publishes this week's drafts. */
+    /** Publishes this week's drafts (traditional) or items still waiting for their date (bootcamp). */
     onPublishAll: () => void;
     /** This week's drafts are being published. */
     isPublishingAll: boolean;
@@ -669,7 +695,28 @@ function WeekCard({
         onError: (err) => toast.error(getApiErrorMessage(err, "Couldn't update that.")),
     });
 
+    // Bootcamp: publish ahead of the date, hide, or go back to the date.
+    const setRelease = useMutation({
+        mutationFn: ({ itemId, release }: { itemId: string; release: OutlineItemRelease; done: string }) =>
+            curriculumAuthoring.updateOutlineItem(itemId, { release }),
+        onSuccess: async (_data, { done }) => {
+            await onChanged();
+            toast.success(done);
+        },
+        onError: (err) => toast.error(getApiErrorMessage(err, "Couldn't update that.")),
+    });
+
+    const setHidden = useMutation({
+        mutationFn: (isHidden: boolean) => curriculumAuthoring.updateOutlineWeek(week.id, { isHidden }),
+        onSuccess: async (_data, isHidden) => {
+            await onChanged();
+            toast.success(isHidden ? `${label} hidden — students won't see it.` : `${label} is back on the student outline.`);
+        },
+        onError: (err) => toast.error(getApiErrorMessage(err, "Couldn't update that.")),
+    });
+
     const drafts = isTraditional ? draftsIn(week) : 0;
+    const waiting = isTraditional ? 0 : waitingIn(week, now);
 
     const kinds = kindsFor(isTraditional);
 
@@ -686,7 +733,7 @@ function WeekCard({
             data-outline-week={week.id}
             className="scroll-mt-24 overflow-hidden rounded-card border border-border bg-card shadow-card"
         >
-            <div className={cn("px-4 py-4 sm:px-5", isOpen && "border-b border-border")}>
+            <div className={cn("px-4 py-4 sm:px-5", isOpen && "border-b border-border", week.isHidden && "bg-secondary/40")}>
                 {renaming ? (
                     <form
                         className="flex min-w-0 flex-1 flex-wrap items-center gap-2"
@@ -723,15 +770,24 @@ function WeekCard({
                         </Button>
                     </form>
                 ) : (
-                    <div className="flex items-center gap-3 sm:gap-4">
+                    <div className="flex items-center gap-2 sm:gap-4">
                         {canDrag && <DragHandle label={label} isSaving={isSavingPosition} />}
                         <p className="w-12 shrink-0 text-center leading-none sm:w-14">
                             <span className="block text-[0.625rem] font-semibold font-mono uppercase tracking-wider text-muted-foreground">{weekLabel}</span>
                             <span className="mt-1 block font-mono text-2xl font-bold tabular-nums text-primary">{String(week.order).padStart(2, "0")}</span>
                         </p>
                         <button type="button" aria-expanded={isOpen} aria-controls={panelId} onClick={onToggle} className="min-w-0 flex-1 text-left">
-                            <span className={cn("block truncate font-semibold", !week.title && "text-muted-foreground")}>{week.title ?? "No theme yet"}</span>
-                            <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                                <span className={cn("font-semibold wrap-break-word max-sm:line-clamp-3 sm:truncate", !week.title && "text-muted-foreground")}>
+                                    {week.title ?? "No theme yet"}
+                                </span>
+                                {week.isHidden && (
+                                    <Badge variant="warning" className="shrink-0">
+                                        <EyeOff className="size-3" aria-hidden /> Hidden from students
+                                    </Badge>
+                                )}
+                            </span>
+                            <span className="mt-0.5 block text-xs text-muted-foreground sm:truncate">
                                 {isSavingPosition ? "Saving the new order…" : counts.length > 0 ? counts.join(" · ") : "Nothing planned yet"}
                             </span>
                         </button>
@@ -753,6 +809,19 @@ function WeekCard({
                                 label={`More for ${label}`}
                                 items={[
                                     { label: week.title ? "Change the theme" : "Give it a theme", icon: Pencil, onSelect: () => setRenaming(true) },
+                                    {
+                                        label: `Publish all now (${waiting})`,
+                                        icon: CheckCheck,
+                                        hidden: isTraditional || waiting === 0,
+                                        disabled: publishAllLocked,
+                                        onSelect: onPublishAll,
+                                    },
+                                    {
+                                        label: week.isHidden ? "Show to students" : "Hide from students",
+                                        icon: week.isHidden ? Eye : EyeOff,
+                                        disabled: setHidden.isPending,
+                                        onSelect: () => setHidden.mutate(!week.isHidden),
+                                    },
                                     {
                                         label: "Delete",
                                         icon: Trash2,
@@ -795,6 +864,12 @@ function WeekCard({
             {/* Unmounted when closed, like the FAQ — a long outline stays light. */}
             {isOpen && (
                 <div id={panelId}>
+                    {week.isHidden && (
+                        <p className="flex items-center gap-2 border-b border-border bg-warning/5 px-4 py-2.5 text-xs text-warning-ink sm:px-5">
+                            <EyeOff className="size-3.5 shrink-0" aria-hidden />
+                            Students don&apos;t see this {weekLabel.toLowerCase()} or anything in it, whatever the dates below say.
+                        </p>
+                    )}
                     {week.items.length > 0 && (
                         <SortableList
                             ids={week.items.map((item) => item.id)}
@@ -810,13 +885,34 @@ function WeekCard({
                                     const date = item.scheduledAt ? new Date(item.scheduledAt) : null;
                                     const isGap = item.kind === "NO_MODULE";
                                     const isLeftover = isBootcampLeftover(item, isTraditional);
-                                    const statusTone = isLeftover
-                                        ? "font-medium text-amber-700 dark:text-amber-400"
-                                        : status.variant === "success"
-                                          ? "text-success"
-                                          : status.variant === "warning"
-                                            ? "text-primary"
-                                            : "text-muted-foreground";
+                                    const isHiddenItem = !isTraditional && item.release === "HIDDEN";
+                                    // Out before its date (or with none set) — say so, or the date beside it reads wrong.
+                                    const isEarly =
+                                        !isTraditional &&
+                                        item.release === "PUBLISHED" &&
+                                        (!item.scheduledAt || new Date(item.scheduledAt).getTime() > now);
+                                    const statusTone =
+                                        isLeftover || isHiddenItem
+                                            ? "font-medium text-amber-700 dark:text-amber-400"
+                                            : status.variant === "success"
+                                              ? "text-success"
+                                              : status.variant === "warning"
+                                                ? "text-primary"
+                                                : "text-muted-foreground";
+
+                                    const dayLabel = date?.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" });
+                                    // Students see it now: a traditional draft, or a bootcamp item still waiting for its date.
+                                    const canPublish =
+                                        (isTraditional && !isLeftover && !item.isPublished) ||
+                                        (!isTraditional && !isGap && item.release === "ON_DATE" && !isReleased(item, now));
+                                    const isPublishing = isTraditional
+                                        ? togglePublished.isPending && togglePublished.variables?.itemId === item.id
+                                        : setRelease.isPending && setRelease.variables?.itemId === item.id;
+                                    const publish = () =>
+                                        isTraditional
+                                            ? togglePublished.mutate({ itemId: item.id, next: true })
+                                            : setRelease.mutate({ itemId: item.id, release: "PUBLISHED", done: "Published — students can see it now." });
+                                    const publishTitle = isTraditional ? "Show to students now" : "Show it to students now, before its planned date";
 
                                     return (
                                         <SortableItem
@@ -824,18 +920,18 @@ function WeekCard({
                                             id={item.id}
                                             as="li"
                                             aria-busy={savingItemId === item.id || undefined}
-                                            className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-3 transition-colors hover:bg-secondary/25 sm:flex-nowrap sm:px-4"
+                                            className="flex items-start gap-2.5 px-3 py-3 transition-colors hover:bg-secondary/25 sm:items-center sm:gap-3 sm:px-4"
                                         >
-                                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                            <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center">
                                                 {/* Bootcamp items live in date order, so dragging one
                                                     moves it into another's date slot — the dates stay
                                                     put. A traditional outline simply moves the row. */}
                                                 {week.items.length > 1 ? <DragHandle label={item.title} isSaving={savingItemId === item.id} /> : <span className="w-2" aria-hidden />}
                                                 {!isTraditional && (
-                                                    <p className="w-20 shrink-0 text-sm tabular-nums">
+                                                    <p className="hidden w-20 shrink-0 text-sm tabular-nums sm:block">
                                                         {date ? (
                                                             <>
-                                                                <span className="block font-medium">{date.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}</span>
+                                                                <span className="block font-medium">{dayLabel}</span>
                                                                 {!isGap && item.scheduledAt && <span className="block text-xs text-muted-foreground">{formatItemTime(item.scheduledAt)}</span>}
                                                             </>
                                                         ) : (
@@ -843,15 +939,24 @@ function WeekCard({
                                                         )}
                                                     </p>
                                                 )}
-                                                <Icon className={cn("size-4 shrink-0", isGap ? "text-muted-foreground/60" : "text-muted-foreground")} aria-hidden />
-                                                <div className="min-w-0">
+                                                <Icon className={cn("hidden size-4 shrink-0 sm:block", isGap ? "text-muted-foreground/60" : "text-muted-foreground")} aria-hidden />
+                                                <div className="min-w-0 flex-1">
+                                                    {/* On a phone the date rides above the title rather than taking a column of its own. */}
+                                                    {!isTraditional && (
+                                                        <p className="mb-0.5 text-xs font-medium tabular-nums text-muted-foreground sm:hidden">
+                                                            {date ? `${dayLabel}${!isGap && item.scheduledAt ? ` · ${formatItemTime(item.scheduledAt)}` : ""}` : "Date TBA"}
+                                                        </p>
+                                                    )}
                                                     {isLeftover ? (
-                                                        <p className="truncate text-sm font-medium">{item.title}</p>
+                                                        <p className="text-sm font-medium wrap-break-word max-sm:line-clamp-2 sm:truncate">{item.title}</p>
                                                     ) : (
                                                         <button
                                                             type="button"
                                                             onClick={() => onEditItem(item)}
-                                                            className={cn("block max-w-full truncate text-left text-sm font-medium hover:underline", isGap && "text-muted-foreground")}
+                                                            className={cn(
+                                                                "max-w-full text-left text-sm font-medium wrap-break-word hover:underline max-sm:line-clamp-2 sm:block sm:truncate",
+                                                                isGap && "text-muted-foreground",
+                                                            )}
                                                         >
                                                             {item.title}
                                                         </button>
@@ -864,7 +969,11 @@ function WeekCard({
                                                                   ? item.isPublished
                                                                       ? "Published"
                                                                       : "Draft"
-                                                                  : status.label}
+                                                                  : isHiddenItem
+                                                                    ? "Hidden from students"
+                                                                    : isEarly
+                                                                      ? "Published early"
+                                                                      : status.label}
                                                         </span>
                                                         {marksMode && !isGap && !isLeftover && (
                                                             <>
@@ -880,18 +989,31 @@ function WeekCard({
                                                             </>
                                                         )}
                                                     </p>
+                                                    {/* A phone keeps the row's right side to Edit and ⋯, so the title has room. */}
+                                                    {canPublish && (
+                                                        <Button
+                                                            size="sm"
+                                                            variant="outline"
+                                                            className="mt-2 h-8 text-primary hover:text-primary sm:hidden"
+                                                            isLoading={isPublishing}
+                                                            title={publishTitle}
+                                                            onClick={publish}
+                                                        >
+                                                            Publish
+                                                        </Button>
+                                                    )}
                                                 </div>
                                             </div>
 
-                                            <div className="ml-auto flex shrink-0 items-center gap-1">
-                                                {isTraditional && !isLeftover && !item.isPublished && (
+                                            <div className="flex shrink-0 items-center gap-1">
+                                                {canPublish && (
                                                     <Button
                                                         size="sm"
                                                         variant="ghost"
-                                                        className="text-primary hover:text-primary"
-                                                        isLoading={togglePublished.isPending && togglePublished.variables?.itemId === item.id}
-                                                        title="Show to students now"
-                                                        onClick={() => togglePublished.mutate({ itemId: item.id, next: true })}
+                                                        className="text-primary hover:text-primary max-sm:hidden"
+                                                        isLoading={isPublishing}
+                                                        title={publishTitle}
+                                                        onClick={publish}
                                                     >
                                                         Publish
                                                     </Button>
@@ -911,6 +1033,35 @@ function WeekCard({
                                                             icon: EyeOff,
                                                             hidden: !isTraditional || isLeftover || !item.isPublished,
                                                             onSelect: () => togglePublished.mutate({ itemId: item.id, next: false }),
+                                                        },
+                                                        {
+                                                            label: item.scheduledAt ? "Unpublish — wait for its date" : "Unpublish — wait for a date",
+                                                            icon: CalendarDays,
+                                                            hidden: !isEarly,
+                                                            onSelect: () =>
+                                                                setRelease.mutate({
+                                                                    itemId: item.id,
+                                                                    release: "ON_DATE",
+                                                                    done: item.scheduledAt ? "Unpublished — it goes live on its date." : "Unpublished — it waits for a date.",
+                                                                }),
+                                                        },
+                                                        {
+                                                            label: "Hide from students",
+                                                            icon: EyeOff,
+                                                            hidden: isTraditional || isHiddenItem,
+                                                            onSelect: () =>
+                                                                setRelease.mutate({ itemId: item.id, release: "HIDDEN", done: "Hidden — students won't see it." }),
+                                                        },
+                                                        {
+                                                            label: "Show to students",
+                                                            icon: Eye,
+                                                            hidden: !isHiddenItem,
+                                                            onSelect: () =>
+                                                                setRelease.mutate({
+                                                                    itemId: item.id,
+                                                                    release: "ON_DATE",
+                                                                    done: "Back on the student outline, on its date.",
+                                                                }),
                                                         },
                                                         {
                                                             label: "Remove from the outline",

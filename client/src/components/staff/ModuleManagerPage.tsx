@@ -118,6 +118,8 @@ function StatusText({
  * and where it stands on the left; its way in, a one-tap Publish while it's
  * a draft, and everything rarer behind ⋯ on the right.
  */
+const ITEM_TITLE = "min-w-0 text-sm font-medium wrap-break-word hover:underline max-sm:line-clamp-2 sm:truncate";
+
 function ItemRow({
     itemKey,
     sortable,
@@ -155,22 +157,23 @@ function ItemRow({
     return (
         <SortableItem id={itemKey} aria-busy={saving || undefined} className="px-3 py-3 transition-colors hover:bg-secondary/25 sm:px-4">
             {children ?? (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 sm:flex-nowrap">
-                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                <div className="flex items-start gap-2.5 sm:items-center sm:gap-3">
+                    <div className="flex min-w-0 flex-1 items-start gap-2.5 sm:items-center">
                         {sortable ? <DragHandle label={title} isSaving={saving} /> : <span className="w-2" aria-hidden />}
-                        <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-                        <div className="min-w-0">
+                        <Icon className="hidden size-4 shrink-0 text-muted-foreground sm:block" aria-hidden />
+                        <div className="min-w-0 flex-1">
+                            {/* A phone shows the whole title over two lines; wider screens keep one. */}
                             <p className="flex min-w-0 items-baseline gap-2">
                                 {href ? (
-                                    <Link href={href} className="truncate text-sm font-medium hover:underline">
+                                    <Link href={href} className={ITEM_TITLE}>
                                         {title}
                                     </Link>
                                 ) : onOpen ? (
-                                    <button type="button" onClick={onOpen} className="truncate text-left text-sm font-medium hover:underline">
+                                    <button type="button" onClick={onOpen} className={cn(ITEM_TITLE, "text-left")}>
                                         {title}
                                     </button>
                                 ) : (
-                                    <span className="truncate text-sm font-medium">{title}</span>
+                                    <span className={ITEM_TITLE.replace(" hover:underline", "")}>{title}</span>
                                 )}
                                 <span className="hidden shrink-0 text-[0.6875rem] font-medium uppercase tracking-wider text-muted-foreground sm:inline">
                                     {typeLabel}
@@ -186,15 +189,26 @@ function ItemRow({
                                 ))}
                             </p>
                             {note}
+                            {/* On a phone the row's buttons sit under its text, so the title keeps the width. */}
+                            {(onPublish || primary) && (
+                                <div className="mt-2 flex flex-wrap items-center gap-2 sm:hidden">
+                                    {primary}
+                                    {onPublish && (
+                                        <Button size="sm" variant="outline" className="text-primary hover:text-primary" onClick={onPublish} title="Make it visible to students">
+                                            Publish
+                                        </Button>
+                                    )}
+                                </div>
+                            )}
                         </div>
                     </div>
-                    <div className="ml-auto flex shrink-0 items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-1">
                         {onPublish && (
-                            <Button size="sm" variant="ghost" className="text-primary hover:text-primary" onClick={onPublish} title="Make it visible to students">
+                            <Button size="sm" variant="ghost" className="text-primary hover:text-primary max-sm:hidden" onClick={onPublish} title="Make it visible to students">
                                 Publish
                             </Button>
                         )}
-                        <RowActions label={`More for ${title}`} primary={primary} items={actions} />
+                        <RowActions label={`More for ${title}`} primary={primary && <div className="max-sm:hidden">{primary}</div>} items={actions} />
                     </div>
                 </div>
             )}
@@ -866,7 +880,7 @@ export default function ModuleManagerPage({
                                                     </div>
                                                 </form>
                                             ) : (
-                                                <div className="flex items-center gap-3 sm:gap-4">
+                                                <div className="flex items-center gap-2 sm:gap-4">
                                                     {milestones.length > 1 && <DragHandle label={weekName} isSaving={isSavingPosition} />}
                                                     <p className="w-12 shrink-0 text-center leading-none sm:w-14">
                                                         <span className="block text-[0.625rem] font-semibold font-mono uppercase tracking-wider text-muted-foreground">{milestoneName}</span>
@@ -879,8 +893,8 @@ export default function ModuleManagerPage({
                                                         onClick={() => toggleWeek(milestone.id)}
                                                         className="min-w-0 flex-1 text-left"
                                                     >
-                                                        <span className="flex min-w-0 items-center gap-2">
-                                                            <span className="truncate font-semibold">{milestone.title}</span>
+                                                        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                                                            <span className="font-semibold wrap-break-word max-sm:line-clamp-3 sm:truncate">{milestone.title}</span>
                                                             <span
                                                                 className={cn(
                                                                     "shrink-0 rounded-sm px-2 py-px text-[0.6875rem] font-semibold",
@@ -890,7 +904,7 @@ export default function ModuleManagerPage({
                                                                 {milestone.isPublished ? "Live" : "Draft"}
                                                             </span>
                                                         </span>
-                                                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                                                        <span className="mt-0.5 block text-xs text-muted-foreground sm:truncate">
                                                             {isSavingPosition ? "Saving the new order…" : summary}
                                                         </span>
                                                     </button>

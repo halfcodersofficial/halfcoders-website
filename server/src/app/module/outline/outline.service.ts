@@ -1,6 +1,6 @@
 import status from "http-status";
 import { Prisma } from "../../../generated/prisma/client";
-import { CourseMode, CourseType, OutlineItemKind } from "../../../generated/prisma/enums";
+import { CourseMode, CourseType, OutlineItemKind, OutlineItemRelease } from "../../../generated/prisma/enums";
 import AppError from "../../errorHelpers/AppError";
 import { IRequestUser } from "../../interfaces/requestUser.interface";
 import { prisma } from "../../lib/prisma";
@@ -33,22 +33,35 @@ const itemOrder = (courseType: CourseType) =>
 const BOOTCAMP_ONLY_KINDS: OutlineItemKind[] = [OutlineItemKind.NO_MODULE, OutlineItemKind.PRACTICE];
 
 /**
- * One week with its items. `publishedOnly` is the student view of a
- * traditional course, where an item shows only once it's published by hand —
- * and never a no-module or practice day, which are bootcamp things (one left
- * over from when the course was a bootcamp stays in the editor, but not here).
+ * The items a student may see. On a traditional course, only those published
+ * by hand, and never a no-module or practice day: those are bootcamp things,
+ * and one left over from when the course was a bootcamp stays in the editor
+ * but not here. On a bootcamp course, everything but what staff hid.
  */
-export const outlineWeekSelect = (courseType: CourseType, publishedOnly = false) =>
+const studentItemsWhere = (courseType: CourseType): Prisma.OutlineItemWhereInput =>
+    courseType === CourseType.TRADITIONAL
+        ? { isPublished: true, kind: { notIn: BOOTCAMP_ONLY_KINDS } }
+        : { release: { not: OutlineItemRelease.HIDDEN } };
+
+/**
+ * One week with its items. `forStudents` drops the items staff hid or haven't
+ * published; hidden weeks are the caller's to filter (`studentWeeksWhere`).
+ */
+export const outlineWeekSelect = (courseType: CourseType, forStudents = false) =>
     ({
         id: true,
         title: true,
         order: true,
+        isHidden: true,
         items: {
-            where: publishedOnly ? { isPublished: true, kind: { notIn: BOOTCAMP_ONLY_KINDS } } : undefined,
+            where: forStudents ? studentItemsWhere(courseType) : undefined,
             orderBy: itemOrder(courseType),
-            select: { id: true, kind: true, title: true, note: true, scheduledAt: true, isPublished: true, mode: true },
+            select: { id: true, kind: true, title: true, note: true, scheduledAt: true, isPublished: true, release: true, mode: true },
         },
     }) satisfies Prisma.OutlineWeekSelect;
+
+/** A course's weeks as students see them: every week staff haven't hidden. */
+export const studentWeeksWhere = (courseId: string): Prisma.OutlineWeekWhereInput => ({ courseId, isHidden: false });
 
 const courseTypeOf = async (courseId: string) => {
     const course = await prisma.course.findUnique({ where: { id: courseId }, select: { courseType: true } });
@@ -81,14 +94,17 @@ const nextItemPosition = async (weekId: string) => {
 };
 
 /**
- * Dates, no-module days and practice days are a bootcamp thing and the
- * publish switch a traditional one — each course type refuses the other's field rather than
- * quietly storing a value nothing would ever read.
+ * Dates, no-module days, practice days and `release` are bootcamp things, and
+ * the `isPublished` switch a traditional one. Each course type refuses the
+ * other's fields rather than quietly storing a value nothing would ever read.
  */
 const assertFitsCourseType = (
     courseType: CourseType,
-    payload: { kind?: OutlineItemKind; scheduledAt?: Date | null; isPublished?: boolean },
+    payload: { kind?: OutlineItemKind; scheduledAt?: Date | null; isPublished?: boolean; release?: OutlineItemRelease },
 ) => {
+    if (courseType === CourseType.TRADITIONAL && payload.release !== undefined) {
+        throw new AppError(status.BAD_REQUEST, "A traditional course's outline item is published or unpublished — use its publish switch.");
+    }
     if (courseType === CourseType.TRADITIONAL && payload.scheduledAt) {
         throw new AppError(
             status.BAD_REQUEST,
@@ -104,7 +120,7 @@ const assertFitsCourseType = (
     if (courseType === CourseType.BOOTCAMP && payload.isPublished !== undefined) {
         throw new AppError(
             status.BAD_REQUEST,
-            "A bootcamp outline item shows as published once its planned time passes — set its date instead.",
+            "A bootcamp outline item is published on its date, by hand, or hidden — set its release instead.",
         );
     }
 };
@@ -131,11 +147,11 @@ const createWeek = async (user: IRequestUser, payload: { courseId: string; title
     });
 };
 
-const updateWeek = async (user: IRequestUser, weekId: string, payload: { title?: string | null }) => {
+const updateWeek = async (user: IRequestUser, weekId: string, payload: { title?: string | null; isHidden?: boolean }) => {
     const week = await loadWeekForWrite(user, weekId);
     return prisma.outlineWeek.update({
         where: { id: weekId },
-        data: { title: payload.title },
+        data: { title: payload.title, isHidden: payload.isHidden },
         select: outlineWeekSelect(week.courseType),
     });
 };
@@ -183,6 +199,8 @@ type ItemPayload = {
     scheduledAt?: Date | null;
     /** Traditional only. */
     isPublished?: boolean;
+    /** Bootcamp only. */
+    release?: OutlineItemRelease;
     /** Online or offline — on a course that runs both only. */
     mode?: CourseMode | null;
 };
@@ -201,6 +219,7 @@ const createItem = async (user: IRequestUser, payload: ItemPayload & { weekId: s
             note: payload.note ?? null,
             scheduledAt: payload.scheduledAt ?? null,
             isPublished: payload.isPublished ?? false,
+            release: payload.release,
             // A day with no module has no class to hold anywhere.
             mode: payload.kind === OutlineItemKind.NO_MODULE ? null : (payload.mode ?? null),
             position: await nextItemPosition(week.id),
@@ -247,6 +266,7 @@ const updateItem = async (user: IRequestUser, itemId: string, payload: Partial<I
             note: payload.note,
             scheduledAt: payload.scheduledAt,
             isPublished: payload.isPublished,
+            release: payload.release,
             mode: isGap ? null : payload.mode,
             // A moved item joins the end of its new week.
             position: isMoving ? await nextItemPosition(payload.weekId!) : undefined,
@@ -297,23 +317,34 @@ const deleteItem = async (user: IRequestUser, itemId: string) => {
 };
 
 /**
- * Publishes every draft in a traditional outline at once — or, given a week,
- * just that week's. A bootcamp outline has no publish switch to flip.
+ * Publishes everything still waiting in an outline at once, or, given a week,
+ * just that week's. On a traditional outline that's every draft. On a
+ * bootcamp one it's every item whose date hasn't come yet (or isn't set),
+ * which then shows as published now; a hidden item stays hidden, since
+ * someone chose that on purpose, and a no-module day has nothing to publish.
  */
 const publishAll = async (user: IRequestUser, courseId: string, payload: { weekId?: string }) => {
     await assertCanManageCourse(user, courseId);
-    if ((await courseTypeOf(courseId)) === CourseType.BOOTCAMP) {
-        throw new AppError(
-            status.BAD_REQUEST,
-            "A bootcamp outline item shows as published once its planned time passes — set its date instead.",
-        );
-    }
 
     if (payload.weekId) {
         const week = await prisma.outlineWeek.findUnique({ where: { id: payload.weekId }, select: { courseId: true } });
         if (!week || week.courseId !== courseId) {
             throw new AppError(status.BAD_REQUEST, "That week isn't part of this course's outline.");
         }
+    }
+
+    if ((await courseTypeOf(courseId)) === CourseType.BOOTCAMP) {
+        const { count } = await prisma.outlineItem.updateMany({
+            where: {
+                courseId,
+                weekId: payload.weekId,
+                release: OutlineItemRelease.ON_DATE,
+                kind: { not: OutlineItemKind.NO_MODULE },
+                OR: [{ scheduledAt: null }, { scheduledAt: { gt: new Date() } }],
+            },
+            data: { release: OutlineItemRelease.PUBLISHED },
+        });
+        return { count };
     }
 
     // A leftover no-module or practice day is never shown to students, so it isn't a draft.

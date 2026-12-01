@@ -120,14 +120,16 @@ export default function DataShell({
                         <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">{title}</h1>
                         {description && <div className="mt-1 text-sm text-muted-foreground sm:text-base">{description}</div>}
                     </div>
-                    {action && <div className="shrink-0">{action}</div>}
+                    {/* Free to wrap: a screen with several actions (courses has three)
+                        would otherwise run off a phone's edge. */}
+                    {action && <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{action}</div>}
                 </header>
             )}
 
             {hasToolbar && (
                 <div className="flex flex-wrap items-center gap-3">
                     {onSearch && (
-                        <div className="relative min-w-60 flex-1 sm:max-w-md">
+                        <div className="relative basis-full sm:min-w-60 sm:max-w-md sm:flex-1 sm:basis-auto">
                             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
                             <Input
                                 type="search"

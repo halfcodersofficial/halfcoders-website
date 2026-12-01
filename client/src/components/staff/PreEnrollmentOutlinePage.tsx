@@ -73,8 +73,8 @@ export default function PreEnrollmentOutlinePage({
                         <BackButton href={routes.courses} label="All courses" />
                     </div>
                 )}
-                <div className="min-w-0 flex-1">
-                    <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">Pre-enrolment outline</h1>
+                <div className="min-w-[min(100%,18rem)] flex-1">
+                    <h1 className="text-2xl font-bold tracking-tight wrap-break-word sm:text-3xl">Pre-enrolment outline</h1>
                     <p className="mt-1 text-sm text-muted-foreground">
                         {course.title} — what students see before they enrol.
                     </p>

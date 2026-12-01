@@ -22,8 +22,12 @@ import { cn, formatDate } from "@/lib/utils";
 import { adminService } from "@/services/admin";
 import type { AdminEnrollment, AdminEnrollmentCourse } from "@/types/admin.types";
 
-/** Student · progress · joined · status · action, shared by the header row and every student row. */
-const COLUMNS = "md:grid md:grid-cols-[minmax(0,2fr)_minmax(0,2fr)_minmax(0,1.4fr)_8rem_6.5rem] md:items-center md:gap-5";
+/**
+ * Student · progress · joined · status · action, shared by the header row and
+ * every student row. A table from `xl` only: at `md`, and at `lg` beside the console sidebar,
+ * five columns left a name ~70px.
+ */
+const COLUMNS = "xl:grid xl:grid-cols-[minmax(0,2fr)_minmax(0,2fr)_minmax(0,1.4fr)_8rem_6.5rem] xl:items-center xl:gap-5";
 
 const SORTS = [
     { value: "createdAt:desc", label: "Newest first" },
@@ -122,7 +126,7 @@ function StudentRow({
         >
             <span aria-hidden className={cn("absolute inset-y-2 left-0 w-0.5 rounded-r-full", enrollmentFill(enrollment.status))} />
 
-            <div className="flex min-w-0 flex-1 items-center gap-3 md:flex-none">
+            <div className="flex min-w-0 flex-1 items-center gap-3 xl:flex-none">
                 <Avatar src={enrollment.student.image} name={enrollment.student.name} size={38} />
                 <div className="min-w-0">
                     <p className="truncate font-semibold">{enrollment.student.name}</p>
@@ -130,11 +134,11 @@ function StudentRow({
                 </div>
             </div>
 
-            <span className="md:hidden">
+            <span className="xl:hidden">
                 <StatusPill kind="enrollment" value={enrollment.status} />
             </span>
 
-            <div className={cn("w-full min-w-0 md:w-auto", cancelled && "opacity-60")}>
+            <div className={cn("w-full min-w-0 xl:w-auto", cancelled && "opacity-60")}>
                 <div className="flex items-center gap-2.5">
                     <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-secondary">
                         <div className="h-full rounded-full bg-brand" style={{ width: `${enrollment.progress}%` }} />
@@ -147,7 +151,7 @@ function StudentRow({
                 </p>
             </div>
 
-            <div className="min-w-0 max-md:w-full">
+            <div className="min-w-0 max-xl:w-full">
                 <p className="truncate text-sm">
                     {formatDate(enrollment.startedAt)}
                     <span className="text-xs text-muted-foreground">
@@ -166,7 +170,7 @@ function StudentRow({
                 </p>
             </div>
 
-            <div className="hidden min-w-0 md:block">
+            <div className="hidden min-w-0 xl:block">
                 <StatusPill kind="enrollment" value={enrollment.status} />
                 {enrollment.certificate?.status === "ISSUED" && (
                     <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-success">
@@ -175,7 +179,7 @@ function StudentRow({
                 )}
             </div>
 
-            <div className="hidden items-center justify-end md:flex">
+            <div className="hidden items-center justify-end xl:flex">
                 {cancelled ? (
                     <Button
                         size="sm"

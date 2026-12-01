@@ -74,6 +74,9 @@ export default function StaffPass({ user }: { user: CurrentUser }) {
     ].filter((detail): detail is { label: string; value: string } => Boolean(detail.value));
 
     return (
+        // Clipped sideways: tilted mid-swing, the pass's corners reach past a
+        // phone's edge and the page could be scrolled sideways until it settles.
+        <div className="overflow-x-clip">
         <div ref={rootRef} className="mx-auto w-full max-w-80 origin-top">
             {/* The lanyard and its clip. */}
             <div aria-hidden className="flex flex-col items-center">
@@ -133,6 +136,7 @@ export default function StaffPass({ user }: { user: CurrentUser }) {
                     <Barcode seed={user.id} />
                 </div>
             </article>
+        </div>
         </div>
     );
 }

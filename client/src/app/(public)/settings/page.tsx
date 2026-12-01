@@ -222,7 +222,9 @@ function HealthCautionPanel({
                             {onCount} of {CATEGORY_ROWS.length} on
                         </span>
                     </div>
-                    <ul className="mt-5 grid gap-3 sm:grid-cols-2">
+                    {/* One a row from md to lg: the settings menu takes the side then, and two
+                        cards a row left each title ~70px, running under its switch. */}
+                    <ul className="mt-5 grid gap-3 sm:grid-cols-2 md:grid-cols-1 lg:grid-cols-2">
                         {CATEGORY_ROWS.map((row) => {
                             const on = categories[row.key];
                             return (
@@ -242,7 +244,7 @@ function HealthCautionPanel({
                                         <row.icon className="size-4.5" />
                                     </span>
                                     <span className="min-w-0 flex-1">
-                                        <span className="block text-sm font-semibold leading-snug">{row.label}</span>
+                                        <span className="block text-sm font-semibold leading-snug wrap-break-word">{row.label}</span>
                                         <span className="block truncate text-xs text-muted-foreground">{row.hint}</span>
                                     </span>
                                     <Switch

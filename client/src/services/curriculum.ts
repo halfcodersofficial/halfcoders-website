@@ -1,7 +1,7 @@
 import httpClient from "@/lib/httpClient";
 import type { AdminCourseDetail, AdminQuiz, CourseContentInput, QuizOptionInput } from "@/types/admin.types";
 import type { ApiResponse, ClassMode, CourseDelivery, CourseMode, CoursePhase, CoursePricing, CourseType } from "@/types/api.types";
-import type { LessonType, OutlineItemKind, OutlineWeek } from "@/types/domain.types";
+import type { LessonType, OutlineItemKind, OutlineItemRelease, OutlineWeek } from "@/types/domain.types";
 import type { AssignmentMaterial, PracticeMaterial } from "@/types/learning.types";
 import type { CourseResults, MentorMilestone, QuizResultsDetail, RubricLine } from "@/types/mentor.types";
 
@@ -396,7 +396,7 @@ export const curriculumAuthoring = {
     createOutlineWeek: (payload: { courseId: string; title?: string }) =>
         httpClient.post<ApiResponse<OutlineWeek>>("/outline/weeks", payload).then(unwrap),
 
-    updateOutlineWeek: (weekId: string, payload: { title: string }) =>
+    updateOutlineWeek: (weekId: string, payload: { title?: string; isHidden?: boolean }) =>
         httpClient.patch(`/outline/weeks/${weekId}`, payload).then(() => undefined),
 
     deleteOutlineWeek: (weekId: string) =>
@@ -430,6 +430,8 @@ export const curriculumAuthoring = {
             scheduledAt?: string | null;
             /** Traditional only. */
             isPublished?: boolean;
+            /** Bootcamp only. */
+            release?: OutlineItemRelease;
             /** Only on a course that runs both online and offline. */
             mode?: ClassMode | null;
         },
@@ -438,7 +440,11 @@ export const curriculumAuthoring = {
     deleteOutlineItem: (itemId: string) =>
         httpClient.delete(`/outline/items/${itemId}`).then(() => undefined),
 
-    /** Traditional only. Publishes every draft in the outline, or just one week's. */
+    /**
+     * Publishes everything waiting in the outline, or just one week's: a
+     * traditional outline's drafts, or a bootcamp one's items whose date
+     * hasn't come yet. Hidden bootcamp items stay hidden.
+     */
     publishAllOutlineItems: (courseId: string, weekId?: string) =>
         httpClient
             .patch<ApiResponse<{ count: number }>>(`/outline/course/${courseId}/publish-all`, { weekId })

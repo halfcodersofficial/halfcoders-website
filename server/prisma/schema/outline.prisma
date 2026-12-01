@@ -11,6 +11,9 @@ model OutlineWeek {
   title     String?
   /// 1-based position inside the course.
   order     Int
+  /// Kept off the student outline — the whole week and everything in it,
+  /// whatever its items' dates or publish state say. Either course type.
+  isHidden  Boolean  @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -26,28 +29,31 @@ model OutlineWeek {
 /// in `scheduledAt` order; a traditional course has no dates and shows its
 /// rows in `position` order, each published or not by hand.
 model OutlineItem {
-  id          String          @id @default(uuid(7))
+  id          String             @id @default(uuid(7))
   weekId      String
   /// Denormalised from the week, like `CourseModule.courseId`, so access
   /// checks on a single item don't need a join.
   courseId    String
-  kind        OutlineItemKind @default(MODULE)
+  kind        OutlineItemKind    @default(MODULE)
   title       String
   /// A line under the title — what to prepare, where the session is.
   note        String?
   /// Null reads as "Date to be announced". Bootcamp only.
   scheduledAt DateTime?
   /// Traditional only: whether students see it. A bootcamp item's status
-  /// comes from `scheduledAt` and the clock instead.
-  isPublished Boolean         @default(false)
+  /// comes from `release` instead.
+  isPublished Boolean            @default(false)
+  /// Bootcamp only: on its date (the default, `scheduledAt` and the clock),
+  /// published by hand ahead of it, or hidden from students.
+  release     OutlineItemRelease @default(ON_DATE)
   /// Place in its week — the order a traditional course lists them in.
   /// Bootcamp lists by date, and a drag there keeps this in step.
-  position    Int             @default(0)
+  position    Int                @default(0)
   /// Same rule as `CourseModule.mode`: ONLINE or OFFLINE on a BOTH course
   /// only, null otherwise — and always null on a no-module day.
   mode        CourseMode?
-  createdAt   DateTime        @default(now())
-  updatedAt   DateTime        @updatedAt
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
 
   week   OutlineWeek @relation(fields: [weekId], references: [id], onDelete: Cascade)
   course Course      @relation(fields: [courseId], references: [id], onDelete: Cascade)

@@ -109,11 +109,11 @@ export default function PracticeContentPage({
                 <div className="basis-full">
                     <BackButton href={routes.modules} label="Module Manager" />
                 </div>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-[min(100%,18rem)] flex-1">
                     <p className="text-xs font-semibold font-mono uppercase tracking-wider text-primary">
                         {milestoneLabel} {pad(milestone.order)} · Practice day
                     </p>
-                    <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">{practice.title}</h1>
+                    <h1 className="text-2xl font-bold tracking-tight wrap-break-word sm:text-3xl">{practice.title}</h1>
                     <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
                         <span
                             className={cn(

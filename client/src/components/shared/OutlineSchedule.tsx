@@ -17,17 +17,32 @@ export const OUTLINE_KIND_META: Record<OutlineItemKind, { label: string; icon: L
 };
 
 /**
- * What the outline says about an item — a function of the clock and nothing
- * else. It never reflects whether a real module has been published; that's
- * the Module Manager's business, on its own dates.
+ * Whether a bootcamp item is out: published by hand, or its planned time has
+ * passed. A hidden item never is (students don't even receive one).
+ */
+export const isReleased = (item: OutlineItem, now: number) =>
+    item.release === "PUBLISHED" ||
+    (item.release === "ON_DATE" && Boolean(item.scheduledAt) && new Date(item.scheduledAt!).getTime() <= now);
+
+/**
+ * What the outline says about an item: its date and the clock, unless staff
+ * published it early. It never reflects whether a real module has been
+ * published; that's the Module Manager's business, on its own dates.
  */
 export const outlineItemStatus = (item: OutlineItem, now: number) => {
     if (item.kind === "NO_MODULE") return { label: "No module", variant: "secondary" as const };
+    if (isReleased(item, now)) return { label: "Published", variant: "success" as const };
     if (!item.scheduledAt) return { label: "Date TBA", variant: "secondary" as const };
-    return new Date(item.scheduledAt).getTime() <= now
-        ? { label: "Published", variant: "success" as const }
-        : { label: "Upcoming", variant: "warning" as const };
+    return { label: "Upcoming", variant: "warning" as const };
 };
+
+/**
+ * The outline as students receive it: no hidden weeks, and on a bootcamp
+ * course no hidden items. The server filters the same way. This is for the
+ * staff's "Student view", which starts from everything.
+ */
+export const studentViewOf = (weeks: OutlineWeek[]): OutlineWeek[] =>
+    weeks.filter((week) => !week.isHidden).map((week) => ({ ...week, items: week.items.filter((item) => item.release !== "HIDDEN") }));
 
 export { weekLabelFor };
 
@@ -59,17 +74,16 @@ const groupByDay = (items: OutlineItem[]) => {
     return groups;
 };
 
+/** A dated item still to come — not one already published ahead of its date. */
+export const isStillToCome = (item: OutlineItem, now: number) =>
+    !isReleased(item, now) && Boolean(item.scheduledAt) && new Date(item.scheduledAt!).getTime() > now;
+
 /** The week a student most likely wants: the first with something still to come. */
 const initialWeekIndex = (weeks: OutlineWeek[], now: number) => {
-    const upcoming = weeks.findIndex((week) =>
-        week.items.some((item) => item.scheduledAt && new Date(item.scheduledAt).getTime() > now),
-    );
+    const upcoming = weeks.findIndex((week) => week.items.some((item) => isStillToCome(item, now)));
     if (upcoming !== -1) return upcoming;
     return Math.max(0, weeks.length - 1);
 };
-
-const isReleased = (item: OutlineItem, now: number) =>
-    Boolean(item.scheduledAt) && new Date(item.scheduledAt!).getTime() <= now;
 
 /** A week's modules and practice days (not its "no module" days), and how many of them are out. */
 export const weekCounts = (week: OutlineWeek, now: number) => {
@@ -88,13 +102,24 @@ const weekRange = (week: OutlineWeek) => {
 };
 
 /** A date as a tear-off calendar leaf: weekday, a large day number, the month. */
-export function DayLeaf({ date, isToday = false, tone = "light" }: { date: Date | null; isToday?: boolean; tone?: "light" | "dark" }) {
+export function DayLeaf({
+    date,
+    isToday = false,
+    tone = "light",
+    className,
+}: {
+    date: Date | null;
+    isToday?: boolean;
+    tone?: "light" | "dark";
+    className?: string;
+}) {
     return (
         <div
             className={cn(
                 "flex w-16 shrink-0 flex-col items-center overflow-hidden rounded-xl text-center shadow-sm",
                 tone === "dark" ? "bg-white/10 ring-1 ring-white/15" : "border border-border bg-card",
                 isToday && "border-transparent ring-2 ring-primary",
+                className,
             )}
         >
             <span
@@ -326,26 +351,27 @@ function DatedSchedule({ weeks, weekLabel }: { weeks: OutlineWeek[]; weekLabel: 
                                 return (
                                     <li key={group.key}>
                                         {nowBefore && (
-                                            <div className="flex items-center gap-3 pb-5 pl-17">
+                                            <div className="flex items-center gap-3 pb-5 pl-15 sm:pl-17">
                                                 <span className="rounded-full bg-brand px-2.5 py-0.5 text-[0.6875rem] font-bold uppercase tracking-wider text-white shadow-sm">
                                                     Now
                                                 </span>
                                                 <span className="h-0.5 flex-1 rounded-full bg-linear-to-r from-primary to-transparent" />
                                             </div>
                                         )}
-                                        <div className="relative grid grid-cols-[4rem_1fr] gap-4 pb-6">
+                                        {/* A slimmer day column on a phone, so the day's items keep the width. */}
+                                        <div className="relative grid grid-cols-[3rem_minmax(0,1fr)] gap-3 pb-6 sm:grid-cols-[4rem_minmax(0,1fr)] sm:gap-4">
                                             {/* The spine, from this day's leaf down to the next. */}
                                             {!isLast && (
                                                 <span
                                                     aria-hidden
                                                     className={cn(
-                                                        "absolute bottom-0 left-8 top-20 w-0.5 -translate-x-1/2 rounded-full",
+                                                        "absolute bottom-0 left-6 top-17 w-0.5 -translate-x-1/2 rounded-full sm:left-8 sm:top-20",
                                                         isPast ? "bg-primary/60" : "bg-border",
                                                     )}
                                                 />
                                             )}
                                             <div className={cn(isPast && !isToday && "opacity-70")}>
-                                                <DayLeaf date={group.date} isToday={isToday} />
+                                                <DayLeaf date={group.date} isToday={isToday} className="max-sm:w-12 max-sm:[&>span:nth-child(2)]:text-xl" />
                                             </div>
                                             <ul className="min-w-0 space-y-2.5">
                                                 {group.items.map((item) => (
@@ -383,9 +409,10 @@ function ScheduleRow({ item, now }: { item: OutlineItem; now: number }) {
                         : "border-primary/20 bg-primary/3",
             )}
         >
+            {/* Left out on a phone: the day leaf beside the card already marks the row. */}
             <span
                 className={cn(
-                    "grid size-10 shrink-0 place-items-center rounded-xl",
+                    "hidden size-10 shrink-0 place-items-center rounded-xl sm:grid",
                     isGap ? "bg-card text-muted-foreground" : released ? "bg-brand text-white shadow-sm" : "bg-primary/10 text-primary",
                 )}
                 aria-hidden
@@ -394,7 +421,15 @@ function ScheduleRow({ item, now }: { item: OutlineItem; now: number }) {
             </span>
 
             <div className="min-w-0 flex-1">
-                <p className={cn("font-semibold leading-snug", isGap && "font-medium")}>{item.title}</p>
+                {/* The badge drops under the title when the two don't fit side by side. */}
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
+                    <p className={cn("min-w-0 flex-1 basis-40 font-semibold leading-snug wrap-break-word", isGap && "font-medium")}>{item.title}</p>
+                    {!isGap && (
+                        <Badge variant={status.variant} className="shrink-0 rounded-full">
+                            {status.label}
+                        </Badge>
+                    )}
+                </div>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                     {meta.label}
                     {when !== null && ` · ${formatItemTime(item.scheduledAt!)}`}
@@ -408,14 +443,8 @@ function ScheduleRow({ item, now }: { item: OutlineItem; now: number }) {
                         </>
                     )}
                 </p>
-                {item.note && <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{item.note}</p>}
+                {item.note && <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground wrap-break-word">{item.note}</p>}
             </div>
-
-            {!isGap && (
-                <Badge variant={status.variant} className="shrink-0 rounded-full">
-                    {status.label}
-                </Badge>
-            )}
         </li>
     );
 }
