@@ -199,7 +199,7 @@ const markComplete = async (user: IRequestUser, practiceDayId: string, note?: st
         where: { practiceDayId_studentId: { practiceDayId, studentId: user.userId } },
         select: { id: true },
     });
-    if (!alreadyDone) await assertWeekItemReached(enrollment.id, practiceDay, practiceDay.order);
+    if (!alreadyDone) await assertWeekItemReached(enrollment.id, practiceDay, "PRACTICE");
 
     logger.create("Practice day completed", { practiceDayId, studentId: user.userId });
 

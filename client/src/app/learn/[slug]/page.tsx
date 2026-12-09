@@ -197,16 +197,6 @@ const courseFinish = (data: CourseLearning): { courseModule: LearningModule; mil
 };
 
 /**
- * Every lesson of the course done and every module's quiz taken — what opens
- * its "complete" stop. `counts` says whether a lesson counts as done (the
- * page also counts the one "Next" is about to complete).
- */
-const isCourseDone = (data: CourseLearning, counts: (video: LearningVideo) => boolean = (video) => video.isCompleted) =>
-    data.curriculum.every((milestone) =>
-        milestone.modules.every((courseModule) => courseModule.videos.length === 0 || (courseModule.videos.every(counts) && quizDone(courseModule))),
-    );
-
-/**
  * No more modules are coming: the course has been moved to Previous (its
  * batch is over, sold as recorded). Its "complete" stop is then the whole
  * course's, not the latest module's.
@@ -254,78 +244,110 @@ const courseStops = (data: CourseLearning): CourseStop[] => {
     return stops;
 };
 
-/** A module's quiz — the kind that holds back the lessons after it, on the server too. */
-const isModuleQuiz = (stop: CourseStop) => stop.kind === "QUIZ" && stop.courseModule !== null;
-
 /**
- * A stop nothing after it gets past until it's done: a lesson not finished,
- * a module's quiz not taken, or a practice day not done (its first stop
- * stands for the whole day). A locked module's lessons aren't counted — they
- * can't be done yet.
+ * The assignment and practice-day lessons a student has moved on from with
+ * "Next". The server records only the day done or the work handed in, so
+ * this is kept in the browser, per course.
  */
-const isOpenGate = (stop: CourseStop) =>
-    (stop.kind === "VIDEO" && !stop.video.isCompleted && !stop.courseModule.isLocked) ||
-    (stop.kind === "QUIZ" && isModuleQuiz(stop) && !stop.quiz.isCompleted) ||
-    isPracticeToDo(stop);
+type SeenMaterials = ReadonlySet<string>;
 
-/** A practice day's stop while the day isn't done — the server holds what comes after it back too. */
-const isPracticeToDo = (stop: CourseStop) =>
-    (stop.kind === "MATERIAL" || stop.kind === "GROUP") && stop.group.kind === "PRACTICE" && !stop.group.entry.isCompleted;
+const seenMaterialsKey = (slug: string) => `hc:learn:seen-materials:${slug}`;
 
-/**
- * Where a returning student picks up: the first lesson or quiz they haven't
- * done — unless a practice day or assignment (or an assignment's quiz)
- * between it and the last one they did is still to do (one just released,
- * say), which comes first. With everything done, the last module's
- * "complete" screen.
- */
-const resumeStop = (stops: CourseStop[]): CourseStop | null => {
-    const gateAt = stops.findIndex(isOpenGate);
-    const end = gateAt < 0 ? stops.length : gateAt;
-    const lastDoneAt = stops.slice(0, end).findLastIndex((stop) => stop.kind === "VIDEO" || isModuleQuiz(stop));
-    const pending = stops
-        .slice(lastDoneAt + 1, end)
-        .find(
-            (stop) =>
-                ((stop.kind === "MATERIAL" || stop.kind === "GROUP") && !groupSettled(stop.group)) ||
-                (stop.kind === "QUIZ" && !stop.courseModule && !stop.quiz.isCompleted),
-        );
-    if (pending) return pending;
-    if (gateAt >= 0) return stops[gateAt];
-    return stops.findLast((stop) => stop.kind === "FINISH") ?? null;
+const readSeenMaterials = (slug: string): Set<string> => {
+    if (typeof window === "undefined") return new Set();
+    try {
+        const stored: unknown = JSON.parse(window.localStorage.getItem(seenMaterialsKey(slug)) ?? "[]");
+        return new Set(Array.isArray(stored) ? stored.filter((id): id is string => typeof id === "string") : []);
+    } catch {
+        return new Set();
+    }
 };
 
+/** Whether this is the last stop of a practice day, the one whose "Next" marks the day done. */
+const isPracticeLastStop = (stop: CourseStop) =>
+    (stop.kind === "GROUP" && stop.group.kind === "PRACTICE") ||
+    (stop.kind === "MATERIAL" && stop.group.kind === "PRACTICE" && stop.index === stop.group.entry.materials.length - 1);
+
 /**
- * A quiz opens once every lesson before it is done — the ones ahead of it in
- * its module, and every earlier one in the course (lessons are finished in
- * order). One already taken stays open for its result; staff previewing the
- * course open anything. The server checks the same.
+ * A stop that nothing after it gets past until it's done. Every stop is one:
+ * a lesson not finished, a quiz not taken (a module's or an assignment's), an
+ * assignment or practice day's lesson not moved on from with "Next", an
+ * assignment not handed in, or a practice day not marked done (its last stop
+ * stands for the day). A locked module's lessons aren't counted, since they
+ * can't be done yet. Once an assignment is handed in or closed, or a practice
+ * day done, none of its lessons hold anything back.
  */
-const quizOpensFor = (data: CourseLearning, stops: CourseStop[], quizId: string) => {
+const isOpenGate = (stop: CourseStop, seen: SeenMaterials) => {
+    switch (stop.kind) {
+        case "VIDEO":
+            return !stop.video.isCompleted && !stop.courseModule.isLocked;
+        case "QUIZ":
+            return !stop.quiz.isCompleted;
+        case "MATERIAL":
+            if (groupSettled(stop.group)) return false;
+            return isPracticeLastStop(stop) || !seen.has(stop.material.id);
+        case "GROUP":
+            return !groupSettled(stop.group);
+        case "FINISH":
+            return false;
+    }
+};
+
+/** Where the student is: the first stop still to do, or -1 with everything done. */
+const firstGateIndex = (stops: CourseStop[], seen: SeenMaterials) => stops.findIndex((stop) => isOpenGate(stop, seen));
+
+/**
+ * Where a returning student picks up: the first stop they haven't done. With
+ * everything done, the course's "complete" screen.
+ */
+const resumeStop = (stops: CourseStop[], seen: SeenMaterials): CourseStop | null =>
+    stops[firstGateIndex(stops, seen)] ?? stops.findLast((stop) => stop.kind === "FINISH") ?? null;
+
+/**
+ * Stops open one at a time, in course order: everything up to and including
+ * the first one still to do. Anything done after it stays open to look back
+ * at. The "complete" screen is never "done" itself, so it opens only once
+ * everything before it is. Staff previewing the course open anything. The
+ * server checks the same before a lesson, quiz, practice day or hand-in is
+ * recorded.
+ */
+const stopOpensAt = (data: CourseLearning, stops: CourseStop[], seen: SeenMaterials, at: number) => {
     if (data.isPreview) return true;
-    const at = stops.findIndex((stop) => stop.key === stopKey.quiz(quizId));
     const stop = stops[at];
-    if (stop?.kind !== "QUIZ") return false;
-    if (stop.quiz.isCompleted) return true;
-    // An assignment's quiz opens with its assignment, like its lessons.
-    if (!stop.courseModule) return stop.group ? groupOpensFor(data, stops, stop.group) : true;
-    if (stop.courseModule.isLocked) return false;
-    return stops.slice(0, at).every((earlier) => (earlier.kind !== "VIDEO" || earlier.video.isCompleted) && !isPracticeToDo(earlier));
+    if (!stop || (stop.kind === "VIDEO" && stop.courseModule.isLocked)) return false;
+    const gateAt = firstGateIndex(stops, seen);
+    return gateAt < 0 || at <= gateAt || (stop.kind !== "FINISH" && !isOpenGate(stop, seen));
 };
 
-/**
- * A practice day or assignment opens once everything before it is done —
- * every lesson and module quiz ahead of it in the course, the rule that opens
- * lessons one at a time. One already done (or handed in) stays open to look
- * back at; staff previewing the course open anything. The server checks the
- * same before a day is marked done or work is handed in.
- */
-const groupOpensFor = (data: CourseLearning, stops: CourseStop[], group: WeekGroup) => {
-    if (data.isPreview || groupDone(group)) return true;
-    const at = stops.findIndex(
-        (stop) => (stop.kind === "MATERIAL" || stop.kind === "GROUP" || stop.kind === "QUIZ") && stop.group?.entry.id === group.entry.id,
-    );
-    return at >= 0 && !stops.slice(0, at).some(isOpenGate);
+const stopOpensFor = (data: CourseLearning, stops: CourseStop[], seen: SeenMaterials, key: string) =>
+    stopOpensAt(data, stops, seen, stops.findIndex((stop) => stop.key === key));
+
+/** An assignment's or practice day's first stop: its first lesson, else its quiz, else its own page. */
+const groupFirstKey = (group: WeekGroup) => {
+    const firstMaterial = group.entry.materials[0];
+    if (firstMaterial) return stopKey.material(group.entry.id, firstMaterial.id);
+    if (group.kind === "ASSIGNMENT" && group.entry.quiz) return stopKey.quiz(group.entry.quiz.id);
+    return stopKey.group(group.entry.id);
+};
+
+/** What to do before going further, for a toast or a tooltip. */
+const gateNote = (gate: CourseStop) => {
+    switch (gate.kind) {
+        case "VIDEO":
+            return `Finish "${gate.video.title}" first. Lessons open one at a time.`;
+        case "QUIZ":
+            return `Take "${quizLabel(gate.quiz.title)}" first. What comes after it opens once it's done.`;
+        case "MATERIAL":
+            return isPracticeLastStop(gate)
+                ? `Finish the practice day "${gate.group.entry.title}" first. What comes after it opens once it's done.`
+                : `Go through "${gate.material.title}" first. Lessons open one at a time.`;
+        case "GROUP":
+            return gate.group.kind === "ASSIGNMENT"
+                ? `Submit the assignment "${gate.group.entry.title}" first. What comes after it opens once it's handed in.`
+                : `Finish the practice day "${gate.group.entry.title}" first. What comes after it opens once it's done.`;
+        case "FINISH":
+            return "";
+    }
 };
 
 /** The assignment or practice day with this id, wherever it is in the course. */
@@ -358,12 +380,13 @@ const moduleTrail = (milestone: LearningMilestone, moduleId: string): WeekGroup[
 };
 
 /**
- * What the "complete" stop after a module is for — what was just finished: the last
- * practice day or assignment after the module that's done, or (null) the
- * module itself.
+ * What the "complete" stop after a module is for: the last practice day or
+ * assignment after the module, or (null) the module itself. The stop opens
+ * only once that and everything before it are done, so until then it names
+ * what's still ahead, never something finished earlier.
  */
 const finishedLast = (milestone: LearningMilestone, courseModule: LearningModule): WeekGroup | null =>
-    moduleTrail(milestone, courseModule.id).findLast(groupDone) ?? null;
+    moduleTrail(milestone, courseModule.id).at(-1) ?? null;
 
 /** A module and the milestone it sits in. */
 const findModule = (data: CourseLearning, moduleId: string) => {
@@ -371,6 +394,26 @@ const findModule = (data: CourseLearning, moduleId: string) => {
         const courseModule = milestone.modules.find((m) => m.id === moduleId);
         if (courseModule) return { milestone, courseModule };
     }
+    return null;
+};
+
+/**
+ * The stop the player shows, from what's open. An assignment or practice day
+ * (one of its lessons, or its own page) comes first, then the "complete"
+ * screen, a quiz, and last a lesson, which stays set behind the others.
+ */
+const activeStopKeyOf = (
+    data: CourseLearning,
+    open: { videoId: string | null; quizId: string | null; completeModuleId: string | null; groupId: string | null; materialId: string | null },
+) => {
+    const group = open.groupId ? findGroup(data, open.groupId)?.group : null;
+    if (group) {
+        const material = open.materialId ? group.entry.materials.find((m) => m.id === open.materialId) : undefined;
+        return material ? stopKey.material(group.entry.id, material.id) : stopKey.group(group.entry.id);
+    }
+    if (open.completeModuleId && findModule(data, open.completeModuleId)) return stopKey.finish(open.completeModuleId);
+    if (open.quizId) return stopKey.quiz(open.quizId);
+    if (open.videoId) return stopKey.video(open.videoId);
     return null;
 };
 
@@ -444,38 +487,28 @@ export default function LearnPage() {
     // "complete" screens — for Previous / Next.
     const stops = useMemo(() => (data ? courseStops(data) : []), [data]);
 
-    // Lessons open one at a time: every finished lesson, plus the first
-    // unfinished one — where the student is in the course. Everything after
-    // it stays shut until they get there with "Next"; so does everything
-    // after a quiz they haven't taken. Staff previewing the course can open
-    // anything.
-    const reachableIds = useMemo(() => {
-        if (!data || data.isPreview) return null;
-        const ids = new Set<string>();
-        let reachedCurrent = false;
-        for (const stop of stops) {
-            if (stop.kind === "VIDEO") {
-                if (!reachedCurrent || stop.video.isCompleted) ids.add(stop.video.id);
-                if (!stop.video.isCompleted) reachedCurrent = true;
-            } else if (isOpenGate(stop)) {
-                // A module's quiz not taken, or a practice day not done.
-                reachedCurrent = true;
-            }
+    // The assignment and practice-day lessons moved on from with "Next" (see SeenMaterials).
+    const [seenMaterials, setSeenMaterials] = useState<Set<string>>(() => readSeenMaterials(slug));
+    const markMaterialSeen = (materialId: string) => {
+        if (seenMaterials.has(materialId)) return;
+        const next = new Set(seenMaterials).add(materialId);
+        setSeenMaterials(next);
+        try {
+            window.localStorage.setItem(seenMaterialsKey(slug), JSON.stringify([...next]));
+        } catch {
+            // Storage full or blocked: it still counts for this visit.
         }
-        return ids;
-    }, [data, stops]);
-    const canOpen = (videoId: string) => !reachableIds || reachableIds.has(videoId);
-    /** The first unfinished lesson, untaken quiz or practice day still to do — the furthest a student can go. */
-    const currentGate = data && !data.isPreview ? (stops.find(isOpenGate) ?? null) : null;
+    };
+
+    // Everything opens one stop at a time (see stopOpensAt): what's done, plus
+    // the first thing still to do. Staff previewing the course can open anything.
+    const canOpenStop = (key: string) => (data ? stopOpensFor(data, stops, seenMaterials, key) : false);
+    const canOpen = (videoId: string) => canOpenStop(stopKey.video(videoId));
+    /** The first stop still to do, the furthest a student can go. */
+    const firstGateAt = data && !data.isPreview ? firstGateIndex(stops, seenMaterials) : -1;
+    const currentGate = firstGateAt >= 0 ? stops[firstGateAt] : null;
     /** What to do before going further, for a toast or a tooltip. */
-    const finishFirstNote = (fallback: string) =>
-        currentGate?.kind === "QUIZ"
-            ? `Take "${quizLabel(currentGate.quiz.title)}" first — what comes after it opens once it's done.`
-            : currentGate?.kind === "VIDEO"
-                ? `Finish "${currentGate.video.title}" first — lessons open one at a time.`
-                : currentGate?.kind === "MATERIAL" || currentGate?.kind === "GROUP"
-                  ? `Finish the practice day "${currentGate.group.entry.title}" first — what comes after it opens once it's done.`
-                  : fallback;
+    const finishFirstNote = (fallback: string) => (currentGate ? gateNote(currentGate) : fallback);
 
     // A lesson, assignment, practice day or quiz reached via the Course
     // Outline page or a notification link ("?video=<id>" / "?assignment=<id>"
@@ -489,8 +522,8 @@ export default function LearnPage() {
         // A link to an assignment or practice day the student hasn't reached
         // yet (a notification goes to everyone) lands on where they are instead.
         const requestedGroup = findGroup(data, searchParams.get("assignment") ?? searchParams.get("practice") ?? "");
-        if (requestedGroup && !groupOpensFor(data, stops, requestedGroup.group)) {
-            toast.info(`That ${GROUP_LABEL[requestedGroup.group.kind].toLowerCase()} opens once you finish the lessons before it.`);
+        if (requestedGroup && !stopOpensFor(data, stops, seenMaterials, groupFirstKey(requestedGroup.group))) {
+            toast.info(`That ${GROUP_LABEL[requestedGroup.group.kind].toLowerCase()} opens once you finish everything before it.`);
             return;
         }
 
@@ -517,7 +550,12 @@ export default function LearnPage() {
             // A day with lessons starts at its first one — it has no page of its
             // own — unless the link names one ("&material=", from a question's answer).
             const practiceDay = owningPracticeMilestone.practiceDays.find((p) => p.id === requestedPractice);
-            const requestedMaterial = practiceDay?.materials.find((m) => m.id === searchParams.get("material"));
+            // Only one it has reached: lessons open one at a time inside a day too.
+            const requestedMaterial = practiceDay?.materials.find(
+                (m) =>
+                    m.id === searchParams.get("material") &&
+                    stopOpensFor(data, stops, seenMaterials, stopKey.material(practiceDay.id, m.id)),
+            );
             setActiveMaterialId(requestedMaterial?.id ?? practiceDay?.materials[0]?.id ?? null);
             setOpenMilestones(new Set([owningPracticeMilestone.id]));
             return;
@@ -529,10 +567,10 @@ export default function LearnPage() {
                 (m) => m.modules.some((mod) => mod.quiz?.id === requestedQuiz) || m.assignments.some((a) => a.quiz?.id === requestedQuiz),
             )
             : null;
-        // A link to a quiz whose lessons aren't all done yet (the "new quiz"
+        // A link to a quiz with something before it still to do (the "new quiz"
         // notification goes to everyone) lands on the current lesson instead.
-        if (requestedQuiz && owningQuizMilestone && !quizOpensFor(data, stops, requestedQuiz)) {
-            toast.info("That quiz opens once you finish the lessons before it.");
+        if (requestedQuiz && owningQuizMilestone && !stopOpensFor(data, stops, seenMaterials, stopKey.quiz(requestedQuiz))) {
+            toast.info("That quiz opens once you finish everything before it.");
             return;
         }
         if (requestedQuiz && owningQuizMilestone) {
@@ -545,8 +583,8 @@ export default function LearnPage() {
         const requestedVideo = requested ? allVideos.find((v) => v.id === requested && !v.isLocked) : null;
         // A link to a lesson the student hasn't reached yet lands them on
         // their current lesson instead (the resume pick below).
-        if (requestedVideo && reachableIds && !reachableIds.has(requestedVideo.id)) {
-            toast.info("That lesson opens once you finish the ones before it.");
+        if (requestedVideo && !stopOpensFor(data, stops, seenMaterials, stopKey.video(requestedVideo.id))) {
+            toast.info("That lesson opens once you finish everything before it.");
             return;
         }
         if (requestedVideo) {
@@ -556,7 +594,7 @@ export default function LearnPage() {
             );
             if (owningMilestone) setOpenMilestones(new Set([owningMilestone.id]));
         }
-    }, [data, initialisedFromQuery, searchParams, allVideos, reachableIds, stops]);
+    }, [data, initialisedFromQuery, searchParams, allVideos, stops, seenMaterials]);
 
     // Open the student's current milestone and pick up where they are, so
     // returning to the page resumes rather than restarts: the first lesson
@@ -576,7 +614,7 @@ export default function LearnPage() {
             return;
         }
 
-        const target = data.isPreview ? null : resumeStop(stops);
+        const target = data.isPreview ? null : resumeStop(stops, seenMaterials);
         // Anything else keeps the last lesson before it behind it, as a quiz or "complete" screen does.
         const lessonBehind = target ? stops.slice(0, stops.indexOf(target)).findLast((stop) => stop.kind === "VIDEO") : undefined;
         if (target?.kind !== "VIDEO" && lessonBehind?.kind === "VIDEO") setActiveVideoId(lessonBehind.video.id);
@@ -607,6 +645,7 @@ export default function LearnPage() {
         activePracticeId,
         allVideos,
         stops,
+        seenMaterials,
         initialisedFromQuery,
     ]);
 
@@ -675,7 +714,8 @@ export default function LearnPage() {
     // every quiz before it taken. This is the earliest unfinished lesson or
     // untaken quiz before the open one, if any (the server enforces the same rule).
     const activeLessonStopIndex = activeVideoId ? stops.findIndex((stop) => stop.key === stopKey.video(activeVideoId)) : -1;
-    const blockingStop = activeLessonStopIndex > 0 ? (stops.slice(0, activeLessonStopIndex).find(isOpenGate) ?? null) : null;
+    const blockingStop =
+        activeLessonStopIndex > 0 ? (stops.slice(0, activeLessonStopIndex).find((stop) => isOpenGate(stop, seenMaterials)) ?? null) : null;
 
     /** Shows a lesson, no questions asked — callers have checked it may open. */
     const openLesson = (videoId: string) => {
@@ -700,27 +740,35 @@ export default function LearnPage() {
         openLesson(videoId);
     };
 
-    // Should the open lesson ever be one the student hasn't reached — a
-    // "Next" whose save the server turned down — take them back to their
-    // current lesson, or the quiz or practice day they still have to do. Not
-    // while saves are still on their way: the page already counts those as done.
+    // Should whatever is open ever be a stop the student hasn't reached (a
+    // "Next" whose save the server turned down, or a link), take them back to
+    // the first thing they still have to do. Not while saves are still on
+    // their way: the page already counts those as done.
     useEffect(() => {
-        if (!activeVideoId || !reachableIds || reachableIds.has(activeVideoId)) return;
-        if (pendingCompletionsRef.current > 0) return;
-        const current = stops.find(isOpenGate);
-        if (current?.kind === "QUIZ") setActiveQuizId(current.quiz.id);
-        else if (current?.kind === "VIDEO" && current.video.id !== activeVideoId) setActiveVideoId(current.video.id);
-        else if (current?.kind === "MATERIAL" || current?.kind === "GROUP") {
-            // The day, with the last lesson before it behind it (as the resume pick keeps one).
-            const lessonBehind = stops.slice(0, stops.indexOf(current)).findLast((stop) => stop.kind === "VIDEO");
-            setActiveVideoId(lessonBehind?.kind === "VIDEO" ? lessonBehind.video.id : null);
-            setActivePracticeId(current.group.entry.id);
-            setActiveMaterialId(current.kind === "MATERIAL" ? current.material.id : null);
-            setActiveAssignmentId(null);
-            setActiveQuizId(null);
-            setActiveCompleteModuleId(null);
-        }
-    }, [activeVideoId, reachableIds, stops]);
+        if (!data || data.isPreview || pendingCompletionsRef.current > 0) return;
+        const key = activeStopKeyOf(data, {
+            videoId: activeVideoId,
+            quizId: activeQuizId,
+            completeModuleId: activeCompleteModuleId,
+            groupId: activeAssignmentId ?? activePracticeId,
+            materialId: activeMaterialId,
+        });
+        if (!key) return;
+        const at = stops.findIndex((stop) => stop.key === key);
+        if (at >= 0 && stopOpensAt(data, stops, seenMaterials, at)) return;
+
+        const target = resumeStop(stops, seenMaterials);
+        if (!target || target.key === key) return;
+        // The stop, with the last lesson before it behind it (as the resume pick keeps one).
+        const lessonBehind = target.kind === "VIDEO" ? target : stops.slice(0, stops.indexOf(target)).findLast((stop) => stop.kind === "VIDEO");
+        const group = target.kind === "MATERIAL" || target.kind === "GROUP" ? target.group : null;
+        setActiveVideoId(lessonBehind?.kind === "VIDEO" ? lessonBehind.video.id : null);
+        setActiveQuizId(target.kind === "QUIZ" ? target.quiz.id : null);
+        setActiveCompleteModuleId(target.kind === "FINISH" ? target.courseModule.id : null);
+        setActiveAssignmentId(group?.kind === "ASSIGNMENT" ? group.entry.id : null);
+        setActivePracticeId(group?.kind === "PRACTICE" ? group.entry.id : null);
+        setActiveMaterialId(target.kind === "MATERIAL" ? target.material.id : null);
+    }, [data, stops, seenMaterials, activeVideoId, activeQuizId, activeCompleteModuleId, activeAssignmentId, activePracticeId, activeMaterialId]);
 
     /** An assignment's page (brief and submission), or one of its lessons. */
     const goToAssignment = (assignmentId: string, materialId: string | null = null) => {
@@ -761,12 +809,8 @@ export default function LearnPage() {
 
     /** Opens a quiz whose lessons are done; otherwise says what to finish first. */
     const goToQuiz = (quizId: string) => {
-        if (data && !quizOpensFor(data, stops, quizId)) {
-            toast.info(
-                currentGate?.kind === "VIDEO"
-                    ? `Finish "${currentGate.video.title}" and the lessons up to the quiz first.`
-                    : finishFirstNote("This quiz isn't open yet."),
-            );
+        if (!canOpenStop(stopKey.quiz(quizId))) {
+            toast.info(finishFirstNote("This quiz isn't open yet."));
             return;
         }
         openQuiz(quizId);
@@ -804,32 +848,13 @@ export default function LearnPage() {
         }
     };
 
-    // Should the "complete" screen ever be open with the course not done — a
-    // last lesson whose save the server turned down — or for a module that's
-    // no longer the last (one released meanwhile), show the lesson behind it.
+    // In staff preview (which the effect above leaves alone), a "complete"
+    // screen for a module that's no longer the last (one released meanwhile)
+    // gives way to the lesson behind it.
     useEffect(() => {
-        if (!data || !activeCompleteModuleId || pendingCompletionsRef.current > 0) return;
-        if (courseFinish(data)?.courseModule.id !== activeCompleteModuleId || !isCourseDone(data)) setActiveCompleteModuleId(null);
+        if (!data?.isPreview || !activeCompleteModuleId) return;
+        if (courseFinish(data)?.courseModule.id !== activeCompleteModuleId) setActiveCompleteModuleId(null);
     }, [data, activeCompleteModuleId]);
-
-    // Same for a quiz whose lessons aren't all done after all: back to the lesson.
-    useEffect(() => {
-        if (!data || !activeQuizId || pendingCompletionsRef.current > 0) return;
-        if (!quizOpensFor(data, stops, activeQuizId)) setActiveQuizId(null);
-    }, [data, stops, activeQuizId]);
-
-    // …and for a practice day or assignment the student hasn't reached: back
-    // to where they are (the resume pick, with nothing else open).
-    useEffect(() => {
-        const groupId = activeAssignmentId ?? activePracticeId;
-        if (!data || !groupId || pendingCompletionsRef.current > 0) return;
-        const found = findGroup(data, groupId);
-        if (!found || groupOpensFor(data, stops, found.group)) return;
-        setActiveAssignmentId(null);
-        setActivePracticeId(null);
-        setActiveMaterialId(null);
-        setActiveVideoId(null);
-    }, [data, stops, activeAssignmentId, activePracticeId]);
 
     /** Applies a change to one lesson in the cached course, without waiting on a refetch. */
     const patchLessonInCache = (videoId: string, patch: (video: LearningVideo) => LearningVideo) =>
@@ -1146,17 +1171,13 @@ export default function LearnPage() {
     const activeMaterial = (activeMaterialId && activeGroup?.entry.materials.find((m) => m.id === activeMaterialId)) || null;
 
     // Where the player is among every stop of the course.
-    const activeStopKey = activeGroup
-        ? activeMaterial
-            ? stopKey.material(activeGroup.entry.id, activeMaterial.id)
-            : stopKey.group(activeGroup.entry.id)
-        : completePlace
-            ? stopKey.finish(completePlace.courseModule.id)
-            : activeQuizId
-                ? stopKey.quiz(activeQuizId)
-                : activeVideoId
-                    ? stopKey.video(activeVideoId)
-                    : null;
+    const activeStopKey = activeStopKeyOf(data, {
+        videoId: activeVideoId,
+        quizId: activeQuizId,
+        completeModuleId: activeCompleteModuleId,
+        groupId: activeAssignmentId ?? activePracticeId,
+        materialId: activeMaterialId,
+    });
     const activeStopIndex = activeStopKey ? stops.findIndex((stop) => stop.key === activeStopKey) : -1;
     const activeStop = activeStopIndex >= 0 ? stops[activeStopIndex] : null;
     // The lesson area (title, notes, questions) is for a module's lesson…
@@ -1170,25 +1191,23 @@ export default function LearnPage() {
         showsLesson && activeVideo && !data.isPreview && !activeVideo.isLocked && !activeVideo.isCompleted && !blockingStop,
     );
 
-    // The course's "complete" screen opens once every lesson is done —
-    // counting the one "Next" is about to complete — and every quiz taken.
-    const finishOpens = () => !data.isPreview && isCourseDone(data, (video) => video.isCompleted || (video.id === activeVideoId && canComplete));
     // Over (moved to Previous): it's the whole course that's complete, not the latest module.
     const courseOver = isCourseOver(data);
 
-    // The open quiz, while the student hasn't taken it: there's no going on
-    // past it until they do.
-    const quizToTake = !data.isPreview && activeStop?.kind === "QUIZ" && !activeStop.quiz.isCompleted ? activeStop.quiz : null;
+    // The open stop is the one to do now, and "Next" can't do it: a quiz to
+    // take, or an assignment to hand in. There's no going on until they do.
+    const activeIsGate = !data.isPreview && activeStopIndex >= 0 && activeStopIndex === firstGateAt;
+    const quizToTake = activeIsGate && activeStop?.kind === "QUIZ" ? activeStop.quiz : null;
+    const assignmentToSubmit = activeIsGate && activeStop?.kind === "GROUP" && activeStop.group.kind === "ASSIGNMENT" ? activeStop.group.entry : null;
 
     /* Prev/next walk the stops a student can step onto: a locked module's
-       lessons are skipped — landing on the padlock screen with no way forward
-       reads as the button being broken — and so is a "complete" screen whose
-       module isn't done (and every one, going back). */
+       lessons are skipped, since landing on the padlock screen with no way
+       forward reads as the button being broken. Going back skips the
+       "complete" screen as well. */
     const nextStop = (() => {
         if (activeStopIndex < 0) return null;
         for (const stop of stops.slice(activeStopIndex + 1)) {
             if (stop.kind === "VIDEO" && stop.courseModule.isLocked) continue;
-            if (stop.kind === "FINISH" && !finishOpens()) continue;
             return stop;
         }
         return null;
@@ -1203,40 +1222,32 @@ export default function LearnPage() {
         return null;
     })();
 
-    /**
-     * A lesson opens once reached, a quiz once the lessons before it are done,
-     * and a practice day or assignment once everything before it is.
-     */
-    const stopOpens = (stop: CourseStop) => {
-        switch (stop.kind) {
-            case "VIDEO":
-                return canOpen(stop.video.id);
-            case "QUIZ":
-                return quizOpensFor(data, stops, stop.quiz.id);
-            case "MATERIAL":
-            case "GROUP":
-                return groupOpensFor(data, stops, stop.group);
-            case "FINISH":
-                return true;
-        }
-    };
-    // The practice day whose last stop is open and isn't done yet: "Next"
-    // from here marks it done, like the last lesson of a module.
-    const practiceToFinish = (() => {
-        if (data.isPreview || (activeStop?.kind !== "MATERIAL" && activeStop?.kind !== "GROUP")) return null;
-        const { group } = activeStop;
-        if (group.kind !== "PRACTICE" || group.entry.isCompleted) return null;
-        const isLastStop = activeStop.kind === "GROUP" || activeStop.index === group.entry.materials.length - 1;
-        return isLastStop ? group.entry : null;
-    })();
+    /** Every stop opens one at a time (see stopOpensAt). */
+    const stopOpens = (stop: CourseStop) => canOpenStop(stop.key);
+    // The practice day whose last stop is the one to do now: "Next" from here
+    // marks it done, like the last lesson of a module.
+    const practiceToFinish =
+        activeIsGate && activeStop && isPracticeLastStop(activeStop) && (activeStop.kind === "MATERIAL" || activeStop.kind === "GROUP")
+            ? activeStop.group.entry
+            : null;
+    // An assignment's or practice day's lesson that's the one to do now:
+    // "Next" from here counts it as gone through.
+    const materialToPass = activeIsGate && activeStop?.kind === "MATERIAL" && !practiceToFinish ? activeStop.material : null;
 
-    // Finishing this lesson (or practice day) is what opens the next stop,
-    // so "Next" works from the current one as well as from any finished one.
-    // From a quiz, only once it's taken.
-    const nextOpens = Boolean(nextStop && !quizToTake && (stopOpens(nextStop) || canComplete || practiceToFinish));
+    // "Next" moves on from a stop that's done, or from the one to do now when
+    // "Next" itself finishes it (a lesson, an assignment's or practice day's
+    // lesson, a practice day). From a quiz not taken or an assignment not
+    // handed in, it stays shut.
+    const nextFinishesActive = Boolean(canComplete || practiceToFinish || materialToPass);
+    const activeDone = Boolean(activeStop && !isOpenGate(activeStop, seenMaterials));
+    const nextOpens = Boolean(nextStop && (data.isPreview || nextFinishesActive || (activeDone && stopOpens(nextStop))));
     const prevOpens = Boolean(prevStop && stopOpens(prevStop));
     /** Why "Next" is shut, for its tooltip. */
-    const nextShutNote = quizToTake ? "Submit this quiz to go on" : finishFirstNote("Finish the lessons before it first");
+    const nextShutNote = quizToTake
+        ? "Submit this quiz to go on"
+        : assignmentToSubmit
+          ? "Submit your work to go on"
+          : finishFirstNote("Finish what comes before it first");
 
     /**
      * What "Next" into a "complete" stop finishes: the practice day or
@@ -1268,6 +1279,7 @@ export default function LearnPage() {
     const advance = () => {
         if (activeVideo && canComplete) queueComplete(activeVideo.id);
         if (practiceToFinish) queuePracticeComplete(practiceToFinish.id);
+        if (materialToPass) markMaterialSeen(materialToPass.id);
         // The page's lesson list doesn't yet show this lesson as done, so open
         // the next stop directly rather than through goTo's check.
         if (nextStop && nextOpens) openStop(nextStop);
@@ -1333,12 +1345,8 @@ export default function LearnPage() {
         bookmarksLoading,
         bookmarkedVideoIds,
         onToggleRowBookmark: (videoId, bookmarked) => toggleRowBookmark.mutate({ videoId, bookmarked }),
-        canOpenLesson: canOpen,
-        canOpenQuiz: (quizId) => quizOpensFor(data, stops, quizId),
-        canOpenGroup: (groupId) => {
-            const found = findGroup(data, groupId);
-            return !found || groupOpensFor(data, stops, found.group);
-        },
+        canOpenStop,
+        seenMaterials,
     };
 
     return (
@@ -1577,15 +1585,8 @@ export default function LearnPage() {
                                     {nextStop ? (
                                         <Button
                                             className="rounded-full pl-5 pr-4"
-                                            title={
-                                                nextOpens
-                                                    ? `Next: ${stopTitle(nextStop)}`
-                                                    : practiceToFinish
-                                                        ? "Marks this practice day done"
-                                                        : nextShutNote
-                                            }
-                                            // On a practice day's last stop it still marks the day done.
-                                            disabled={!nextOpens && !practiceToFinish}
+                                            title={nextOpens ? `Next: ${stopTitle(nextStop)}` : nextShutNote}
+                                            disabled={!nextOpens}
                                             onClick={advance}
                                         >
                                             Next <ChevronRight className="size-4" />
@@ -1602,10 +1603,12 @@ export default function LearnPage() {
                             </div>
 
                             {/* Why "Next" is shut here, in words — a tooltip never shows on a phone. */}
-                            {quizToTake && (
+                            {(quizToTake || assignmentToSubmit) && (
                                 <p className="flex items-center gap-2 text-sm text-muted-foreground">
                                     <Lock className="size-4 shrink-0 text-primary" aria-hidden />
-                                    Submit this quiz to go on — what comes after it opens once it&apos;s done.
+                                    {quizToTake
+                                        ? "Submit this quiz to go on. What comes after it opens once it's done."
+                                        : "Submit your work to go on. What comes after it opens once it's handed in."}
                                 </p>
                             )}
 
@@ -1961,12 +1964,10 @@ interface CurriculumSidebarProps {
     bookmarksLoading: boolean;
     bookmarkedVideoIds: Set<string>;
     onToggleRowBookmark: (videoId: string, bookmarked: boolean) => void;
-    /** False for a lesson past the student's current one — shown shut, not clickable. */
-    canOpenLesson: (videoId: string) => boolean;
-    /** False for a quiz whose lessons aren't all done — shown shut, not clickable. */
-    canOpenQuiz: (quizId: string) => boolean;
-    /** False for a practice day or assignment with something before it still to do — shown shut, not clickable. */
-    canOpenGroup: (groupId: string) => boolean;
+    /** False for a stop (by its `stopKey`) with something before it still to do: shown shut, not clickable. */
+    canOpenStop: (key: string) => boolean;
+    /** The assignment and practice-day lessons moved on from with "Next". */
+    seenMaterials: SeenMaterials;
 }
 
 /**
@@ -2003,14 +2004,13 @@ function CurriculumSidebar({
     bookmarksLoading,
     bookmarkedVideoIds,
     onToggleRowBookmark,
-    canOpenLesson,
-    canOpenQuiz,
-    canOpenGroup,
+    canOpenStop,
+    seenMaterials,
 }: CurriculumSidebarProps) {
     const query = search.trim().toLowerCase();
     // The course's one "complete" stop (from the whole course, not a search's matches), and whether it's open yet.
     const finish = courseFinish(data);
-    const courseDone = isCourseDone(data);
+    const courseDone = finish !== null && !data.isPreview && canOpenStop(stopKey.finish(finish.courseModule.id));
     const courseOver = isCourseOver(data);
 
     const visibleCurriculum = query
@@ -2117,9 +2117,9 @@ function CurriculumSidebar({
                                 // A module's lesson opens one at a time; a practice day's once everything before the day is done.
                                 const videoId = bookmark.videoId;
                                 const opens = videoId
-                                    ? canOpenLesson(videoId)
-                                    : bookmark.practiceDayId
-                                      ? canOpenGroup(bookmark.practiceDayId)
+                                    ? canOpenStop(stopKey.video(videoId))
+                                    : bookmark.practiceDayId && bookmark.practiceMaterialId
+                                      ? canOpenStop(stopKey.material(bookmark.practiceDayId, bookmark.practiceMaterialId))
                                       : true;
                                 const isActive = videoId ? activeVideoId === videoId : activeMaterialId === bookmark.practiceMaterialId;
                                 return (
@@ -2235,9 +2235,8 @@ function CurriculumSidebar({
                                         finish={finish?.milestone.id === milestone.id ? { courseModule: finish.courseModule, done: courseDone, courseOver } : null}
                                         bookmarkedVideoIds={bookmarkedVideoIds}
                                         onToggleRowBookmark={onToggleRowBookmark}
-                                        canOpenLesson={canOpenLesson}
-                                        canOpenQuiz={canOpenQuiz}
-                                        canOpenGroup={canOpenGroup}
+                                        canOpenStop={canOpenStop}
+                                        seenMaterials={seenMaterials}
                                     />
                                 )}
                             </div>
@@ -2303,7 +2302,8 @@ type RouteItem =
     | { kind: "FINISH"; key: string; courseModule: LearningModule; done: boolean }
     // An assignment or practice day: its heading, its lessons, then its own page.
     | { kind: "GROUP"; key: string; group: WeekGroup; isOpen: boolean }
-    | { kind: "MATERIAL"; key: string; group: WeekGroup; material: LessonMaterial }
+    // `seen`: moved on from with "Next" (see SeenMaterials).
+    | { kind: "MATERIAL"; key: string; group: WeekGroup; material: LessonMaterial; seen: boolean }
     | { kind: "GROUP_PAGE"; key: string; group: WeekGroup };
 
 const isDone = (item: RouteItem) => {
@@ -2316,8 +2316,9 @@ const isDone = (item: RouteItem) => {
             return item.video.isCompleted;
         case "QUIZ":
             return item.quiz.isCompleted;
-        case "GROUP":
         case "MATERIAL":
+            return groupDone(item.group) || item.seen;
+        case "GROUP":
         case "GROUP_PAGE":
             return groupDone(item.group);
     }
@@ -2358,13 +2359,11 @@ function WeekRoute({
     finish,
     bookmarkedVideoIds,
     onToggleRowBookmark,
-    canOpenLesson,
-    canOpenQuiz,
-    canOpenGroup,
+    canOpenStop,
+    seenMaterials,
 }: {
-    canOpenLesson: (videoId: string) => boolean;
-    canOpenQuiz: (quizId: string) => boolean;
-    canOpenGroup: (groupId: string) => boolean;
+    canOpenStop: (key: string) => boolean;
+    seenMaterials: SeenMaterials;
     activeCompleteModuleId: string | null;
     goToModuleComplete: (moduleId: string) => void;
     /**
@@ -2416,7 +2415,7 @@ function WeekRoute({
         items.push({ kind: "GROUP", key: `GROUP:${group.entry.id}`, group, isOpen });
         if (!isOpen) continue;
         for (const material of group.entry.materials) {
-            items.push({ kind: "MATERIAL", key: `MATERIAL:${group.entry.id}:${material.id}`, group, material });
+            items.push({ kind: "MATERIAL", key: `MATERIAL:${group.entry.id}:${material.id}`, group, material, seen: seenMaterials.has(material.id) });
         }
         // An assignment's quiz: after its lessons, before its brief & submission.
         if (group.kind === "ASSIGNMENT" && group.entry.quiz) {
@@ -2546,7 +2545,7 @@ function WeekRoute({
                             const isBookmarked = bookmarkedVideoIds.has(video.id);
                             // Shut: its module is locked, or it comes after the
                             // student's current lesson (lessons open one at a time).
-                            const notReached = !courseModule.isLocked && !canOpenLesson(video.id);
+                            const notReached = !courseModule.isLocked && !canOpenStop(stopKey.video(video.id));
                             const isShut = courseModule.isLocked || notReached;
                             return (
                                 <div
@@ -2617,13 +2616,7 @@ function WeekRoute({
                             const label = courseOver ? "Course" : finished ? GROUP_LABEL[finished.kind] : moduleLabel;
                             return (
                                 // On the wrapper, not the disabled button — a disabled button shows no tooltip.
-                                <div
-                                    title={
-                                        done
-                                            ? undefined
-                                            : "Opens once you finish every lesson and quiz in the course"
-                                    }
-                                >
+                                <div title={done ? undefined : "Opens once you finish everything before it"}>
                                     <button
                                         type="button"
                                         disabled={!done}
@@ -2659,10 +2652,10 @@ function WeekRoute({
                         (() => {
                             const { quiz } = item;
                             const isActive = activeQuizId === quiz.id;
-                            const isShut = !canOpenQuiz(quiz.id);
+                            const isShut = !canOpenStop(stopKey.quiz(quiz.id));
                             return (
                                 // On the wrapper, not the disabled button — a disabled button shows no tooltip.
-                                <div title={isShut ? "Opens once you finish the lessons before it" : undefined}>
+                                <div title={isShut ? "Opens once you finish everything before it" : undefined}>
                                     <button
                                         type="button"
                                         disabled={isShut}
@@ -2701,7 +2694,7 @@ function WeekRoute({
                             const { group } = item;
                             const done = groupDone(group);
                             // Shut until everything before it is done, like a lesson not reached yet.
-                            const isShut = !canOpenGroup(group.entry.id);
+                            const isShut = !canOpenStop(groupFirstKey(group));
                             const Icon = group.kind === "PRACTICE" ? Dumbbell : ClipboardCheck;
                             const lessons = group.entry.materials.length;
                             // Nothing once it's finished — the tick says so. "Submitted" stays: it's still waiting for its mark.
@@ -2778,11 +2771,12 @@ function WeekRoute({
                         (() => {
                             const { group, material } = item;
                             const isActive = isActiveGroup(group) && activeMaterialId === material.id;
-                            const done = groupDone(group);
-                            const isShut = !canOpenGroup(group.entry.id);
+                            const done = isDone(item);
+                            // Its lessons open one at a time, like a module's.
+                            const isShut = !canOpenStop(stopKey.material(group.entry.id, material.id));
                             return (
                                 // On the wrapper, not the disabled button — a disabled button shows no tooltip.
-                                <div title={isShut ? "Opens once you finish the lessons before it" : undefined}>
+                                <div title={isShut ? "Opens once you finish everything before it" : undefined}>
                                     <button
                                         type="button"
                                         disabled={isShut}
@@ -2821,10 +2815,11 @@ function WeekRoute({
                             const { group } = item;
                             const isActive = isActiveGroup(group) && !activeMaterialId;
                             const done = groupDone(group);
-                            const isShut = !canOpenGroup(group.entry.id);
+                            // An assignment's opens after its lessons and its quiz.
+                            const isShut = !canOpenStop(stopKey.group(group.entry.id));
                             return (
                                 // On the wrapper, not the disabled button — a disabled button shows no tooltip.
-                                <div title={isShut ? "Opens once you finish the lessons before it" : undefined}>
+                                <div title={isShut ? "Opens once you finish everything before it" : undefined}>
                                     <button
                                         type="button"
                                         disabled={isShut}

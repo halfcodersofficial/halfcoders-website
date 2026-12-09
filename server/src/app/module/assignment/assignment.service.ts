@@ -23,7 +23,7 @@ import {
     isResultHidden,
     type StudentSubmissionFields,
 } from "../../utils/assignmentPenalties";
-import { assertCanManageCourse, assertWeekItemReached, requireEnrollment } from "../../utils/courseAccess";
+import { assertAssignmentQuizTaken, assertCanManageCourse, assertWeekItemReached, requireEnrollment } from "../../utils/courseAccess";
 import { type LateTier, normaliseLateTiers, parseLateTiers, submissionWindow } from "../../utils/lateWindows";
 import { logger } from "../../utils/logger";
 import { applyOrdering, assertCompleteOrdering } from "../../utils/ordering";
@@ -557,7 +557,7 @@ const submitAssignment = async (
         where: { id: assignmentId, isPublished: true },
         select: {
             id: true, courseId: true, title: true, deadline: true, lateTiers: true, totalMarks: true, resultsPublishedAt: true,
-            milestoneId: true, position: true,
+            milestoneId: true, position: true, order: true,
             course: { select: { title: true, phase: true } },
         },
     });
@@ -578,8 +578,12 @@ const submitAssignment = async (
         select: { id: true, status: true, maxScore: true, attempts: true, recheckOpen: true },
     });
 
-    // A first hand-in waits for everything before the assignment in the course; a resubmission was already let through once.
-    if (!existing) await assertWeekItemReached(enrollment.id, assignment);
+    // A first hand-in waits for everything before the assignment in the course, and
+    // for its own quiz; a resubmission was already let through once.
+    if (!existing) {
+        await assertWeekItemReached(enrollment.id, assignment, "ASSIGNMENT");
+        await assertAssignmentQuizTaken(enrollment.id, assignment.id);
+    }
 
     if (existing?.status === SubmissionStatus.UNDER_REVIEW) {
         throw new AppError(
