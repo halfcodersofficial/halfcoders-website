@@ -478,7 +478,7 @@ const submitQuiz = async (
             courseId: true,
             moduleId: true,
             position: true,
-            assignment: { select: { isPublished: true, milestoneId: true, position: true } },
+            assignment: { select: { isPublished: true, milestoneId: true, position: true, order: true } },
             questions: { select: { id: true, options: { select: { id: true, isCorrect: true } } } },
         },
     });
@@ -495,7 +495,7 @@ const submitQuiz = async (
     }
     // An assignment's waits for everything before its assignment, as the assignment does.
     if (quiz.assignment) {
-        await assertWeekItemReached(enrollment.id, { courseId: quiz.courseId, ...quiz.assignment });
+        await assertWeekItemReached(enrollment.id, { courseId: quiz.courseId, ...quiz.assignment }, "ASSIGNMENT");
     }
 
     const questionsById = new Map(quiz.questions.map((question) => [question.id, question]));

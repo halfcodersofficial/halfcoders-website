@@ -1,6 +1,6 @@
 import status from "http-status";
 import { Prisma } from "../../generated/prisma/client";
-import { EnrollmentStatus, QuizAttemptStatus } from "../../generated/prisma/enums";
+import { CoursePhase, EnrollmentStatus, QuizAttemptStatus } from "../../generated/prisma/enums";
 import { Role } from "../lib/roles";
 import AppError from "../errorHelpers/AppError";
 import { IRequestUser } from "../interfaces/requestUser.interface";
@@ -168,6 +168,9 @@ export const assertEarlierLessonsComplete = async (enrollmentId: string, videoId
     const { courseId, position, milestone } = target.module;
     const practiceDay = await firstPracticeDayToDoBefore(enrollmentId, courseId, milestone, { position: { lt: position } });
     if (practiceDay) throw practiceDayFirstError(practiceDay.title);
+
+    const assignment = await firstAssignmentToDoBefore(enrollmentId, courseId, milestone, { position: { lt: position } });
+    if (assignment) throw assignmentFirstError(assignment);
 };
 
 /**
@@ -202,6 +205,75 @@ const firstPracticeDayToDoBefore = async (
 
 const practiceDayFirstError = (title: string) =>
     new AppError(status.FORBIDDEN, `Finish the practice day "${title}" first — what comes after it opens once it's done.`);
+
+/**
+ * Assignments are steps of the course as well: nothing after one can be
+ * finished until its quiz is taken and the work is handed in. Once the batch
+ * is over (the course moved to Previous) nothing can be handed in any more,
+ * so from then on only an assignment's quiz still holds what follows back.
+ * This is the earliest published one before a point that isn't done: every
+ * assignment of earlier milestones, plus those of the point's own milestone
+ * that `sameWeek` picks (by `position`, as for practice days — an assignment
+ * sorts after a module tied with it and before a practice day).
+ */
+const firstAssignmentToDoBefore = async (
+    enrollmentId: string,
+    courseId: string,
+    milestone: { id: string; order: number },
+    sameWeek: Prisma.AssignmentWhereInput,
+) => {
+    const untakenQuiz: Prisma.QuizWhereInput = {
+        isPublished: true,
+        attempts: { none: { enrollmentId, status: QuizAttemptStatus.COMPLETED } },
+    };
+    const assignments = await prisma.assignment.findMany({
+        where: {
+            courseId,
+            isPublished: true,
+            milestone: { isPublished: true },
+            AND: [
+                { OR: [{ milestone: { order: { lt: milestone.order } } }, { milestoneId: milestone.id, ...sameWeek }] },
+                {
+                    OR: [
+                        { submissions: { none: { enrollmentId } }, course: { phase: { not: CoursePhase.PREVIOUS } } },
+                        { quizzes: { some: untakenQuiz } },
+                    ],
+                },
+            ],
+        },
+        select: {
+            title: true,
+            position: true,
+            order: true,
+            milestone: { select: { order: true } },
+            quizzes: { where: untakenQuiz, select: { title: true } },
+        },
+    });
+    // The earliest one, so the student is told where to go.
+    return assignments.sort((a, b) => a.milestone.order - b.milestone.order || a.position - b.position || a.order - b.order)[0] ?? null;
+};
+
+/** What to do about an assignment that holds things back: its quiz comes before the hand-in. */
+const assignmentFirstError = (assignment: { title: string; quizzes: { title: string }[] }) => {
+    const quiz = assignment.quizzes[0];
+    return new AppError(
+        status.FORBIDDEN,
+        quiz
+            ? `Take the quiz "${quiz.title}" first — what comes after it opens once it's done.`
+            : `Submit the assignment "${assignment.title}" first — what comes after it opens once it's handed in.`,
+    );
+};
+
+/** An assignment is handed in after its quiz, the way the learning page lays it out. */
+export const assertAssignmentQuizTaken = async (enrollmentId: string, assignmentId: string) => {
+    const untaken = await prisma.quiz.findFirst({
+        where: { assignmentId, isPublished: true, attempts: { none: { enrollmentId, status: QuizAttemptStatus.COMPLETED } } },
+        select: { title: true },
+    });
+    if (untaken) {
+        throw new AppError(status.FORBIDDEN, `Take the quiz "${untaken.title}" first — you can submit your work once it's done.`);
+    }
+};
 
 /**
  * The earliest published quiz before a lesson that the student hasn't
@@ -277,6 +349,12 @@ export const assertLessonsBeforeQuizComplete = async (
         position: { lt: courseModule.position },
     });
     if (practiceDay) throw practiceDayFirstError(practiceDay.title);
+
+    // …and every assignment.
+    const assignment = await firstAssignmentToDoBefore(enrollmentId, courseModule.courseId, courseModule.milestone, {
+        position: { lt: courseModule.position },
+    });
+    if (assignment) throw assignmentFirstError(assignment);
 };
 
 /**
@@ -284,17 +362,17 @@ export const assertLessonsBeforeQuizComplete = async (
  * is done: every lesson of the modules before it — in earlier milestones, and
  * above it in its own milestone's mixed list (a module tied with it on
  * `position` sorts first, as the learning page orders them), every one of
- * those modules' quizzes, and every practice day before it. The rule that
- * opens lessons one at a time, checked where a practice day is marked done or
- * an assignment handed in, so a link or a direct API call can't skip ahead.
- * Like `assertEarlierLessonsComplete`, it holds whether or not sequential
- * learning is on. `practiceDayOrder` is given for a practice day: the days
- * tied with it on `position` that sort before it come first.
+ * those modules' quizzes, and every practice day and assignment before it.
+ * The rule that opens lessons one at a time, checked where a practice day is
+ * marked done or an assignment handed in, so a link or a direct API call
+ * can't skip ahead. Like `assertEarlierLessonsComplete`, it holds whether or
+ * not sequential learning is on. On a tie in `position` the page puts an
+ * assignment before a practice day, and orders two of a kind by `order`.
  */
 export const assertWeekItemReached = async (
     enrollmentId: string,
-    item: { courseId: string; milestoneId: string; position: number },
-    practiceDayOrder?: number,
+    item: { courseId: string; milestoneId: string; position: number; order: number },
+    kind: "ASSIGNMENT" | "PRACTICE",
 ) => {
     const milestone = await prisma.milestone.findUnique({ where: { id: item.milestoneId }, select: { id: true, order: true } });
     if (!milestone) return;
@@ -357,15 +435,24 @@ export const assertWeekItemReached = async (
         throw new AppError(status.FORBIDDEN, `Take the quiz "${untakenQuiz.title}" first — what comes after it opens once it's done.`);
     }
 
+    // Same-kind rows tied on `position` go by `order`.
+    const tiedBefore = { OR: [{ position: { lt: item.position } }, { position: item.position, order: { lt: item.order } }] };
+
     const practiceDay = await firstPracticeDayToDoBefore(
         enrollmentId,
         item.courseId,
         milestone,
-        practiceDayOrder === undefined
-            ? { position: { lt: item.position } }
-            : { OR: [{ position: { lt: item.position } }, { position: item.position, order: { lt: practiceDayOrder } }] },
+        kind === "PRACTICE" ? tiedBefore : { position: { lt: item.position } },
     );
     if (practiceDay) throw practiceDayFirstError(practiceDay.title);
+
+    const assignment = await firstAssignmentToDoBefore(
+        enrollmentId,
+        item.courseId,
+        milestone,
+        kind === "ASSIGNMENT" ? tiedBefore : { position: { lte: item.position } },
+    );
+    if (assignment) throw assignmentFirstError(assignment);
 };
 
 /**
