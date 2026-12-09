@@ -1,9 +1,11 @@
 "use client";
 
-import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useSession } from "@/hooks/useSession";
+import { readNextParam } from "@/hooks/useSearchParam";
+import { sessionQueryOptions } from "@/hooks/useSession";
 import { resolveLandingPath } from "@/lib/access";
 
 /**
@@ -15,31 +17,39 @@ import { resolveLandingPath } from "@/lib/access";
  * to wherever they belong instead, honouring `?next=` when their role can
  * actually open it.
  *
- * Only people who *arrive* signed in are sent on. A sign-in that happens on
- * this screen is the form's to finish: it goes through the hand-off screen
- * (`/redirecting`), and leaping straight to the destination here would skip it.
+ * The form is in the page from the first byte: nearly everyone here is a guest,
+ * and they shouldn't wait on the API — and a database that may be asleep — to
+ * see it. The session check runs alongside, and only someone it finds signed in
+ * has the form swapped for a placeholder while they're sent on.
+ *
+ * Only people who *arrive* signed in are sent on. So this goes by the answer to
+ * the check that was out when the screen opened, not by whatever the cache says
+ * later: a sign-in on this screen cancels that check, seeds the cache itself
+ * and goes through the hand-off screen (`/redirecting`), which leaping straight
+ * to the destination here would skip.
  */
-const noop = () => () => {};
-
 export default function GuestOnly({ children }: { children: React.ReactNode }) {
-    // False on the server and while hydrating, true after: the session's
-    // loading flag can differ between the two, so the first paint is always
-    // the placeholder and the form arrives once the page is live.
-    const mounted = useSyncExternalStore(noop, () => true, () => false);
     const router = useRouter();
-    const searchParams = useSearchParams();
-    const { user, isLoading, isAuthenticated } = useSession();
-
-    // Fixed the first time the session is known, and never again.
-    const [arrival, setArrival] = useState<"guest" | "member" | null>(null);
-    if (arrival === null && mounted && !isLoading) setArrival(isAuthenticated ? "member" : "guest");
+    const queryClient = useQueryClient();
+    const [leaving, setLeaving] = useState(false);
 
     useEffect(() => {
-        if (arrival !== "member" || !user) return;
-        router.replace(resolveLandingPath(searchParams.get("next"), user.role));
-    }, [arrival, user, router, searchParams]);
+        let live = true;
+        queryClient
+            .ensureQueryData(sessionQueryOptions)
+            .then((user) => {
+                if (!live || !user) return;
+                setLeaving(true);
+                router.replace(resolveLandingPath(readNextParam(), user.role));
+            })
+            // Signed in but barred, or a sign-in here cancelled the check: the form stays.
+            .catch(() => undefined);
+        return () => {
+            live = false;
+        };
+    }, [queryClient, router]);
 
-    if (arrival !== "guest") return <Skeleton className="h-80" />;
+    if (leaving) return <Skeleton className="h-80" />;
 
     return <>{children}</>;
 }

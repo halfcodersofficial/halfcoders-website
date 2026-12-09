@@ -2,10 +2,11 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { SESSION_QUERY_KEY } from "@/hooks/useSession";
+import { useNextParam } from "@/hooks/useSearchParam";
+import { seedSession } from "@/hooks/useSession";
 import { resolveLandingPath } from "@/lib/access";
 import { redirectingPath } from "@/lib/auth";
 import { getApiErrorData, getApiErrorMessage } from "@/lib/httpClient";
@@ -23,15 +24,14 @@ import type { DeviceLimitError } from "@/types/domain.types";
  */
 export function useGoogleSignIn() {
     const router = useRouter();
-    const searchParams = useSearchParams();
     const queryClient = useQueryClient();
-    const next = searchParams.get("next");
+    const next = useNextParam();
     const [deviceLimit, setDeviceLimit] = useState<{ limit: DeviceLimitError; credential: string } | null>(null);
 
     const signIn = useMutation({
         mutationFn: (values: { code?: string; credential?: string; signOutAllDevices?: boolean }) => authService.googleSignIn(values),
-        onSuccess: ({ isNewAccount, ...user }) => {
-            queryClient.setQueryData(SESSION_QUERY_KEY, user);
+        onSuccess: async ({ isNewAccount, ...user }) => {
+            await seedSession(queryClient, user);
             const landing = resolveLandingPath(next, user.role);
             if (user.needPasswordChange) {
                 router.push(`/change-password?next=${encodeURIComponent(landing)}`);

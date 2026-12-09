@@ -2,15 +2,16 @@
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Mail, MailCheck } from "lucide-react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
-import { Button } from "@/components/ui/button";
+import { AuthSubmitButton } from "@/components/auth/AuthSubmitButton";
 import { FormField } from "@/components/ui/form";
 import { Label } from "@/components/ui/label";
 import { OtpInput } from "@/components/ui/otp-input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { readNextParam, useSearchParam } from "@/hooks/useSearchParam";
 import { SESSION_QUERY_KEY } from "@/hooks/useSession";
 import { useZodForm } from "@/hooks/useZodForm";
 import { resolveLandingPath } from "@/lib/access";
@@ -31,14 +32,18 @@ const schema = z.object({ code: otpField });
  */
 export default function VerifyEmailForm() {
     const router = useRouter();
-    const searchParams = useSearchParams();
     const queryClient = useQueryClient();
     const [cooldown, setCooldown] = useState(RESEND_COOLDOWN_SECONDS);
 
+    // `undefined` while the prebuilt page comes to life — the form shows, with
+    // the address filled in a moment later. `null` only once it is known that
+    // the link carries no usable address.
+    const rawEmail = useSearchParam("email");
     const email = useMemo(() => {
-        const parsed = emailField.safeParse(searchParams.get("email") ?? "");
+        if (rawEmail === undefined) return undefined;
+        const parsed = emailField.safeParse(rawEmail ?? "");
         return parsed.success ? parsed.data.toLowerCase() : null;
-    }, [searchParams]);
+    }, [rawEmail]);
 
     useEffect(() => {
         if (email !== null) return;
@@ -57,7 +62,7 @@ export default function VerifyEmailForm() {
         mutationFn: (values: z.output<typeof schema>) => authService.verifyEmail({ email: email as string, code: values.code }),
         onSuccess: (user) => {
             queryClient.setQueryData(SESSION_QUERY_KEY, user);
-            router.replace(redirectingPath(resolveLandingPath(searchParams.get("next"), user.role), "signup"));
+            router.replace(redirectingPath(resolveLandingPath(readNextParam(), user.role), "signup"));
         },
         onError: (error) => toast.error(getApiErrorMessage(error, "Couldn't verify that code.")),
     });
@@ -107,9 +112,9 @@ export default function VerifyEmailForm() {
                     <OtpInput />
                 </FormField>
 
-                <Button type="submit" variant="brand" className="w-full" size="lg" isLoading={verify.isPending}>
+                <AuthSubmitButton variant="brand" className="w-full" size="lg" isLoading={verify.isPending}>
                     Verify email
-                </Button>
+                </AuthSubmitButton>
             </form>
 
             <div className="mt-6 space-y-2 text-center text-sm text-muted-foreground">

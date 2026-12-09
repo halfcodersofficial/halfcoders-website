@@ -4,7 +4,6 @@ import { Check, Circle } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Suspense } from "react";
 import AuthModeToggle from "@/components/shared/AuthModeToggle";
 import Logo from "@/components/shared/Logo";
 import EditorWindow from "@/components/site/EditorWindow";
@@ -17,11 +16,7 @@ const TOGGLE_ROUTES: Record<string, "login" | "register"> = {
 };
 
 /** What an account gives you, one numbered line each in the panel's window. */
-const POINTS = [
-    "ধাপে ধাপে সাজানো কোর্স — একদম শুরু থেকে",
-    "মেন্টর আপনার কাজ রিভিউ করবেন",
-    "আইডিসহ সার্টিফিকেট, যে কেউ যাচাই করতে পারে",
-];
+const POINTS = ["ধাপে ধাপে সাজানো কোর্স — একদম শুরু থেকে", "মেন্টর আপনার কাজ রিভিউ করবেন", "আইডিসহ সার্টিফিকেট, যে কেউ যাচাই করতে পারে"];
 
 /**
  * Split shell for the account screens: the form on the left, the Half Coders
@@ -53,9 +48,7 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
                     <div className="mx-auto w-full max-w-104">
                         {mode && (
                             <div className="mb-8">
-                                <Suspense fallback={<div className="h-12 rounded-md bg-secondary" />}>
-                                    <AuthModeToggle active={mode} />
-                                </Suspense>
+                                <AuthModeToggle active={mode} />
                             </div>
                         )}
                         {children}
