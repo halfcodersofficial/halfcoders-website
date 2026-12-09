@@ -3,17 +3,18 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LockKeyhole, Mail } from "lucide-react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
+import { AuthSubmitButton } from "@/components/auth/AuthSubmitButton";
 import ContinueWithGoogle from "@/components/auth/ContinueWithGoogle";
 import DeviceLimitStep from "@/components/auth/DeviceLimitStep";
 import { AuthField } from "@/components/shared/AuthField";
-import { Button } from "@/components/ui/button";
 import { useGoogleSignIn } from "@/hooks/useGoogleSignIn";
+import { useNextParam } from "@/hooks/useSearchParam";
+import { seedSession } from "@/hooks/useSession";
 import { useZodForm } from "@/hooks/useZodForm";
-import { SESSION_QUERY_KEY } from "@/hooks/useSession";
 import { resolveLandingPath } from "@/lib/access";
 import { redirectingPath } from "@/lib/auth";
 import envConfig from "@/lib/envConfig";
@@ -36,17 +37,15 @@ type Credentials = z.output<typeof schema>;
  */
 export default function LoginForm() {
     const router = useRouter();
-    const searchParams = useSearchParams();
     const queryClient = useQueryClient();
-    const next = searchParams.get("next");
+    const next = useNextParam();
     const [deviceLimit, setDeviceLimit] = useState<{ limit: DeviceLimitError; credentials: Credentials } | null>(null);
     const google = useGoogleSignIn();
 
     const login = useMutation({
         mutationFn: (values: Credentials & { signOutAllDevices?: boolean }) => authService.login(values),
-        onSuccess: (user) => {
-            // Seed the cache so the very next render already knows who's here.
-            queryClient.setQueryData(SESSION_QUERY_KEY, user);
+        onSuccess: async (user) => {
+            await seedSession(queryClient, user);
             const landing = resolveLandingPath(next, user.role);
             if (user.needPasswordChange) {
                 router.push(`/change-password?next=${encodeURIComponent(landing)}`);
@@ -96,12 +95,7 @@ export default function LoginForm() {
     }
     if (google.deviceLimit) {
         return (
-            <DeviceLimitStep
-                limit={google.deviceLimit}
-                isContinuing={google.isPending}
-                onContinue={google.continueHere}
-                onBack={google.dismissDeviceLimit}
-            />
+            <DeviceLimitStep limit={google.deviceLimit} isContinuing={google.isPending} onContinue={google.continueHere} onBack={google.dismissDeviceLimit} />
         );
     }
 
@@ -112,12 +106,7 @@ export default function LoginForm() {
                 <p className="mt-2 text-sm text-muted-foreground">Sign in and pick up right where you stopped.</p>
             </header>
 
-            <ContinueWithGoogle
-                label="Sign in with Google"
-                onCode={google.signIn}
-                busy={google.isPending}
-                dividerLabel="or sign in with email"
-            />
+            <ContinueWithGoogle label="Sign in with Google" onCode={google.signIn} busy={google.isPending} dividerLabel="or sign in with email" />
 
             <form className="space-y-4" noValidate onSubmit={form.handleSubmit}>
                 <AuthField
@@ -144,11 +133,7 @@ export default function LoginForm() {
                         // Carry the typed address across, so recovering a
                         // password doesn't start with typing it again.
                         <Link
-                            href={
-                                form.values.email.trim()
-                                    ? `/forgot-password?email=${encodeURIComponent(form.values.email.trim())}`
-                                    : "/forgot-password"
-                            }
+                            href={form.values.email.trim() ? `/forgot-password?email=${encodeURIComponent(form.values.email.trim())}` : "/forgot-password"}
                             tabIndex={-1}
                             className="text-[11px] font-medium leading-tight text-primary hover:underline"
                         >
@@ -157,9 +142,9 @@ export default function LoginForm() {
                     }
                 />
 
-                <Button type="submit" size="lg" variant="brand" className="h-13 w-full text-base" isLoading={login.isPending}>
+                <AuthSubmitButton size="lg" variant="brand" className="h-13 w-full text-base" isLoading={login.isPending}>
                     Sign in
-                </Button>
+                </AuthSubmitButton>
             </form>
 
             <p className="text-center text-sm text-muted-foreground">

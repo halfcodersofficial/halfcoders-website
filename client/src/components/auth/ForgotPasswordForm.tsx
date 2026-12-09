@@ -3,12 +3,14 @@
 import { useMutation } from "@tanstack/react-query";
 import { KeyRound, Mail } from "lucide-react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
+import { useEffect } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
+import { AuthSubmitButton } from "@/components/auth/AuthSubmitButton";
 import { GoogleLogo } from "@/components/auth/ContinueWithGoogle";
 import { AuthField } from "@/components/shared/AuthField";
-import { Button } from "@/components/ui/button";
+import { useSearchParam } from "@/hooks/useSearchParam";
 import { useZodForm } from "@/hooks/useZodForm";
 import envConfig from "@/lib/envConfig";
 import { getApiErrorMessage } from "@/lib/httpClient";
@@ -24,7 +26,8 @@ const schema = z.object({ email: emailField });
  */
 export default function ForgotPasswordForm() {
     const router = useRouter();
-    const searchParams = useSearchParams();
+    // The address typed on the sign-in screen, carried across.
+    const typedEmail = useSearchParam("email");
 
     const request = useMutation({
         mutationFn: (values: z.output<typeof schema>) => authService.forgotPassword(values.email),
@@ -39,9 +42,16 @@ export default function ForgotPasswordForm() {
 
     const form = useZodForm({
         schema,
-        initialValues: { email: searchParams.get("email") ?? "" },
+        initialValues: { email: typedEmail ?? "" },
         onSubmit: (values) => request.mutate(values),
     });
+
+    // Opened as a fresh page, the prebuilt form starts empty: fill the address
+    // in once the page is live and can read it.
+    const { reset } = form;
+    useEffect(() => {
+        if (typedEmail) reset({ email: typedEmail });
+    }, [typedEmail, reset]);
 
     return (
         <div className="space-y-6">
@@ -65,9 +75,9 @@ export default function ForgotPasswordForm() {
                     placeholder="you@example.com"
                     autoFocus
                 />
-                <Button type="submit" size="lg" variant="brand" className="h-13 w-full text-base" isLoading={request.isPending}>
+                <AuthSubmitButton size="lg" variant="brand" className="h-13 w-full text-base" isLoading={request.isPending}>
                     Send reset code
-                </Button>
+                </AuthSubmitButton>
             </form>
 
             {envConfig.googleClientId && (

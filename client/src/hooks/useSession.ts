@@ -1,6 +1,6 @@
 "use client";
 
-import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import axios from "axios";
 import { ACCESS_DENIED_CODES, getSessionFailureCode, type SessionFailureCode } from "@/lib/httpClient";
 import { authService } from "@/services";
@@ -14,7 +14,10 @@ export const SESSION_QUERY_KEY = ["session"] as const;
  * in": sending these people to sign in would just bring them straight back.
  */
 export class SessionAccessDenied extends Error {
-    constructor(public readonly code: SessionFailureCode, message: string) {
+    constructor(
+        public readonly code: SessionFailureCode,
+        message: string,
+    ) {
         super(message);
     }
 }
@@ -44,6 +47,20 @@ export const sessionQueryOptions = queryOptions<CurrentUser | null>({
     retry: false,
     staleTime: 5 * 60_000,
 });
+
+/**
+ * Puts the account that has just signed in into the cache, so the very next
+ * render already knows who's here.
+ *
+ * A session check still out was sent before the cookie existed: left alone it
+ * would land after this and answer "nobody" over the top of it. The sign-in
+ * screens show their form before their first check comes back, so the two can
+ * overlap — cancel it first.
+ */
+export const seedSession = async (queryClient: QueryClient, user: CurrentUser) => {
+    await queryClient.cancelQueries({ queryKey: SESSION_QUERY_KEY });
+    queryClient.setQueryData(SESSION_QUERY_KEY, user);
+};
 
 /**
  * Who is signed in, if anyone.

@@ -3,16 +3,17 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LockKeyhole, Mail } from "lucide-react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo } from "react";
 import { toast } from "sonner";
 import { z } from "zod";
+import { AuthSubmitButton } from "@/components/auth/AuthSubmitButton";
 import { AuthField } from "@/components/shared/AuthField";
-import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/ui/form";
 import { Label } from "@/components/ui/label";
 import { OtpInput } from "@/components/ui/otp-input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useSearchParam } from "@/hooks/useSearchParam";
 import { SESSION_QUERY_KEY } from "@/hooks/useSession";
 import { useZodForm } from "@/hooks/useZodForm";
 import { homeFor } from "@/lib/access";
@@ -26,13 +27,16 @@ const schema = z.object({ code: otpField, password: passwordField });
 /** The mailed reset code and a new password. Every old session ends; this one starts signed in. */
 export default function ResetPasswordForm() {
     const router = useRouter();
-    const searchParams = useSearchParams();
     const queryClient = useQueryClient();
 
+    // `undefined` while the prebuilt page comes to life, `null` once it is
+    // known that the link carries no usable address — as on the verify screen.
+    const rawEmail = useSearchParam("email");
     const email = useMemo(() => {
-        const parsed = emailField.safeParse(searchParams.get("email") ?? "");
+        if (rawEmail === undefined) return undefined;
+        const parsed = emailField.safeParse(rawEmail ?? "");
         return parsed.success ? parsed.data.toLowerCase() : null;
-    }, [searchParams]);
+    }, [rawEmail]);
 
     useEffect(() => {
         if (email === null) router.replace("/forgot-password");
@@ -86,14 +90,17 @@ export default function ResetPasswordForm() {
                     placeholder="Choose a new password"
                     showStrength
                 />
-                <Button type="submit" size="lg" variant="brand" className="w-full" isLoading={reset.isPending}>
+                <AuthSubmitButton size="lg" variant="brand" className="w-full" isLoading={reset.isPending}>
                     Change password
-                </Button>
+                </AuthSubmitButton>
             </form>
 
             <p className="text-center text-sm text-muted-foreground">
                 No code?{" "}
-                <Link href={`/forgot-password?email=${encodeURIComponent(email)}`} className="font-semibold text-primary hover:underline">
+                <Link
+                    href={email ? `/forgot-password?email=${encodeURIComponent(email)}` : "/forgot-password"}
+                    className="font-semibold text-primary hover:underline"
+                >
                     Send another
                 </Link>
             </p>

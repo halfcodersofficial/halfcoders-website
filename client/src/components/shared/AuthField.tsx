@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertCircle, CheckCircle2, Eye, EyeOff, type LucideIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { FieldError } from "@/components/ui/form";
 import { PasswordStrengthMeter } from "@/components/ui/password-input";
 import type { FormValues, ZodFormApi } from "@/hooks/useZodForm";
@@ -53,9 +53,22 @@ export function AuthField<TValues extends FormValues>({
     autoFocus,
 }: AuthFieldProps<TValues>) {
     const [visible, setVisible] = useState(false);
+    const inputRef = useRef<HTMLInputElement>(null);
 
     const id = form.idFor(name);
     const value = String((form.values[name] ?? "") as string);
+
+    // The credential screens are prebuilt, so this box is on screen a moment
+    // before the page's JavaScript. Anything typed — or filled in by a
+    // password manager — in that moment is in the box but not in the form,
+    // which would then call a visibly filled field empty. Take it across once,
+    // as the page comes to life; from then on every change comes through
+    // `onChange`.
+    useEffect(() => {
+        const early = inputRef.current?.value;
+        if (early && early !== value) form.setValue(name, early as TValues[typeof name]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on mount
+    }, []);
     const error = form.errorFor(name);
     const hintId = hint ? `${id}-hint` : undefined;
     const errorId = error ? `${id}-error` : undefined;
@@ -97,7 +110,9 @@ export function AuthField<TValues extends FormValues>({
                     <div className="flex items-center justify-between gap-2">
                         <label htmlFor={id} className="block font-mono text-[11px] leading-tight text-muted-foreground">
                             <span className={cn(isValid && "text-success-ink", error && "text-destructive-ink")}>{label}</span>
-                            <span aria-hidden className="text-border-strong">:</span>
+                            <span aria-hidden className="text-border-strong">
+                                :
+                            </span>
                         </label>
                         {labelAction}
                     </div>
@@ -105,6 +120,7 @@ export function AuthField<TValues extends FormValues>({
                         {prefix && <span className="shrink-0 font-mono text-sm text-muted-foreground">{prefix}</span>}
                         <div className="relative min-w-0 flex-1">
                             <input
+                                ref={inputRef}
                                 id={id}
                                 name={name}
                                 type={isPassword ? (visible ? "text" : "password") : type}
@@ -116,9 +132,7 @@ export function AuthField<TValues extends FormValues>({
                                 spellCheck={false}
                                 aria-invalid={error ? true : undefined}
                                 aria-describedby={[hintId, errorId].filter(Boolean).join(" ") || undefined}
-                                onChange={(event) =>
-                                    form.setValue(name, event.target.value as TValues[typeof name])
-                                }
+                                onChange={(event) => form.setValue(name, event.target.value as TValues[typeof name])}
                                 onBlur={() => form.touch(name)}
                                 className={cn(
                                     "h-6 w-full bg-transparent text-[15px] font-medium leading-6 text-foreground outline-none placeholder:font-normal placeholder:text-muted-foreground/60",

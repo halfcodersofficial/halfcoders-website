@@ -2,7 +2,7 @@
 
 import { LogIn, UserPlus } from "lucide-react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useNextParam } from "@/hooks/useSearchParam";
 import { cn } from "@/lib/utils";
 
 /**
@@ -20,8 +20,7 @@ import { cn } from "@/lib/utils";
  * so the transition actually plays.
  */
 export default function AuthModeToggle({ active }: { active: "login" | "register" }) {
-    const searchParams = useSearchParams();
-    const next = searchParams.get("next");
+    const next = useNextParam();
     const query = next ? `?next=${encodeURIComponent(next)}` : "";
 
     const items = [

@@ -3,14 +3,15 @@
 import { useMutation } from "@tanstack/react-query";
 import { LockKeyhole, Mail, Phone, UserRound } from "lucide-react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { z } from "zod";
+import { AuthSubmitButton } from "@/components/auth/AuthSubmitButton";
 import ContinueWithGoogle from "@/components/auth/ContinueWithGoogle";
 import DeviceLimitStep from "@/components/auth/DeviceLimitStep";
 import { AuthField } from "@/components/shared/AuthField";
-import { Button } from "@/components/ui/button";
 import { useGoogleSignIn } from "@/hooks/useGoogleSignIn";
+import { useNextParam } from "@/hooks/useSearchParam";
 import { useZodForm } from "@/hooks/useZodForm";
 import { realEmailField } from "@/lib/disposableEmail";
 import { getApiErrorMessage } from "@/lib/httpClient";
@@ -32,8 +33,7 @@ const schema = z.object({
  */
 export default function RegisterForm() {
     const router = useRouter();
-    const searchParams = useSearchParams();
-    const next = searchParams.get("next");
+    const next = useNextParam();
     const google = useGoogleSignIn();
 
     const register = useMutation({
@@ -54,12 +54,7 @@ export default function RegisterForm() {
 
     if (google.deviceLimit) {
         return (
-            <DeviceLimitStep
-                limit={google.deviceLimit}
-                isContinuing={google.isPending}
-                onContinue={google.continueHere}
-                onBack={google.dismissDeviceLimit}
-            />
+            <DeviceLimitStep limit={google.deviceLimit} isContinuing={google.isPending} onContinue={google.continueHere} onBack={google.dismissDeviceLimit} />
         );
     }
 
@@ -70,12 +65,7 @@ export default function RegisterForm() {
                 <p className="mt-2 text-sm text-muted-foreground">One free account for every Half Coders course.</p>
             </header>
 
-            <ContinueWithGoogle
-                label="Sign up with Google"
-                onCode={google.signIn}
-                busy={google.isPending}
-                dividerLabel="or sign up with email"
-            />
+            <ContinueWithGoogle label="Sign up with Google" onCode={google.signIn} busy={google.isPending} dividerLabel="or sign up with email" />
 
             <form className="space-y-4" noValidate onSubmit={form.handleSubmit}>
                 <AuthField form={form} name="name" label="Full name" icon={UserRound} autoComplete="name" placeholder="Your name" autoFocus />
@@ -112,9 +102,9 @@ export default function RegisterForm() {
                     showStrength
                 />
 
-                <Button type="submit" size="lg" variant="brand" className="h-13 w-full text-base" isLoading={register.isPending}>
+                <AuthSubmitButton size="lg" variant="brand" className="h-13 w-full text-base" isLoading={register.isPending}>
                     Create account
-                </Button>
+                </AuthSubmitButton>
             </form>
 
             <p className="text-center text-xs leading-relaxed text-muted-foreground">
