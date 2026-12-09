@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 import { DayLeaf, relativeTime } from "@/components/shared/OutlineSchedule";
 import { SupportFeedbackForm } from "@/components/shared/SupportFeedback";
+import { supportLiveNow } from "@/components/shared/SupportSessionModal";
 import { Avatar } from "@/components/ui/avatar";
 import { BackButton } from "@/components/ui/back-button";
 import { Button } from "@/components/ui/button";
@@ -22,7 +23,7 @@ import { linkify } from "@/lib/linkify";
 import { cn, formatQueueNumber, formatTime } from "@/lib/utils";
 import { optionalTextField } from "@/lib/validation";
 import { catalogueService, supportService } from "@/services";
-import type { QueueBoard, SupportSessionCard } from "@/types/domain.types";
+import type { QueueBoard, StudentDashboard, SupportSessionCard } from "@/types/domain.types";
 
 const topicSchema = z.object({ topic: optionalTextField({ label: "Topic", max: 500 }) });
 
@@ -49,6 +50,19 @@ export default function SupportPage() {
 
     // The live session is the only one worth watching; there is at most one.
     const liveSession = sessions?.find((session) => session.isLive) ?? null;
+
+    // The header's "live" dot reads the dashboard, fetched earlier. A session
+    // the mentor ended early or cancelled since would stay lit there — so when
+    // this page knows better, have the dashboard fetched again.
+    const hasLiveSession = liveSession !== null;
+    useEffect(() => {
+        if (!sessions || !courseId || hasLiveSession) return;
+        const dashboard = queryClient.getQueryData<StudentDashboard>(["dashboard", "student"]);
+        const now = Date.now();
+        if (dashboard?.upcomingSupport.some((session) => session.course.id === courseId && supportLiveNow(session, now))) {
+            void queryClient.invalidateQueries({ queryKey: ["dashboard", "student"] });
+        }
+    }, [sessions, courseId, hasLiveSession, queryClient]);
     const { board: pushedBoard, isConnected } = useSupportSocket(liveSession?.id ?? null);
 
     // Waiting your turn means not touching the page, so until the session's

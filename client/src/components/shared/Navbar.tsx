@@ -9,13 +9,14 @@ import { useEffect, useState, type ReactNode } from "react";
 import Logo from "@/components/shared/Logo";
 import NotificationsDropdown from "@/components/shared/NotificationsDropdown";
 import ProfileMenu from "@/components/shared/ProfileMenu";
-import SupportSessionModal from "@/components/shared/SupportSessionModal";
+import SupportSessionModal, { supportLiveNow } from "@/components/shared/SupportSessionModal";
 import ThemeToggle, { ThemePicker } from "@/components/shared/ThemeToggle";
 import { XpPanel } from "@/components/shared/XpPanel";
 import CtaButton from "@/components/site/CtaButton";
 import { FileIcon } from "@/components/site/EditorWindow";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import { useNow } from "@/hooks/useNow";
 import { useLogout, useSession } from "@/hooks/useSession";
 import { devicesFor, homeFor } from "@/lib/access";
 import { confirmSignOut } from "@/lib/confirm";
@@ -85,6 +86,8 @@ export default function Navbar() {
         enabled: isStudent,
         staleTime: 5 * 60_000,
     });
+    // Ticks the support dot (below) on and off with the sessions' start and end times.
+    const now = useNow();
 
     // The bar takes the tone of what's under it.
     useEffect(() => {
@@ -127,7 +130,8 @@ export default function Navbar() {
     const isActive = (href: string) => (href === "/dashboard" || href === "/" ? pathname === href : pathname.startsWith(href));
     const unreadCount = unread?.count ?? 0;
     const totalXp = dashboard?.summary.totalXp;
-    const supportLive = dashboard?.upcomingSupport.some((session) => session.isLive) ?? false;
+    // By the clock, so the dot goes out when the session's time is up without waiting for a refetch.
+    const supportLive = dashboard?.upcomingSupport.some((session) => supportLiveNow(session, now)) ?? false;
     const signedIn = !isLoading && isAuthenticated && user;
     const dark = tone === "dark";
 

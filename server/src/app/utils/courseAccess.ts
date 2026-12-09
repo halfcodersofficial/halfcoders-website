@@ -6,6 +6,7 @@ import AppError from "../errorHelpers/AppError";
 import { IRequestUser } from "../interfaces/requestUser.interface";
 import { prisma } from "../lib/prisma";
 import { isSequentialLearningEnabled } from "./platformSettings";
+import { PRACTICE_COURSE_FILTER } from "./weekItems";
 
 const isAdmin = (user: IRequestUser) => user.role === Role.ADMIN || user.role === Role.SUPER_ADMIN;
 
@@ -143,7 +144,11 @@ export const assertModuleUnlocked = async (enrollmentId: string | null, moduleId
 export const assertEarlierLessonsComplete = async (enrollmentId: string, videoId: string) => {
     const target = await prisma.video.findUnique({
         where: { id: videoId },
-        select: { moduleId: true, order: true },
+        select: {
+            moduleId: true,
+            order: true,
+            module: { select: { courseId: true, position: true, milestone: { select: { id: true, order: true } } } },
+        },
     });
     if (!target) return;
 
@@ -159,7 +164,44 @@ export const assertEarlierLessonsComplete = async (enrollmentId: string, videoId
     if (untakenQuiz) {
         throw new AppError(status.FORBIDDEN, `Take the quiz "${untakenQuiz.title}" first — the lessons after it open once it's done.`);
     }
+
+    const { courseId, position, milestone } = target.module;
+    const practiceDay = await firstPracticeDayToDoBefore(enrollmentId, courseId, milestone, { position: { lt: position } });
+    if (practiceDay) throw practiceDayFirstError(practiceDay.title);
 };
+
+/**
+ * Practice days are steps of the course too: nothing after one — a lesson,
+ * a module's quiz, a later practice day or an assignment's hand-in — can be
+ * finished until the student has marked it done. This is the earliest
+ * published one before a point that isn't: every practice day of earlier
+ * milestones, plus those of the point's own milestone that `sameWeek` picks
+ * (by `position` — the Module Manager's mixed order, where a practice day
+ * sorts after a module or assignment tied with it).
+ */
+const firstPracticeDayToDoBefore = async (
+    enrollmentId: string,
+    courseId: string,
+    milestone: { id: string; order: number },
+    sameWeek: Prisma.PracticeDayWhereInput,
+) => {
+    const days = await prisma.practiceDay.findMany({
+        where: {
+            courseId,
+            isPublished: true,
+            ...PRACTICE_COURSE_FILTER,
+            milestone: { isPublished: true },
+            OR: [{ milestone: { order: { lt: milestone.order } } }, { milestoneId: milestone.id, ...sameWeek }],
+            completions: { none: { enrollmentId } },
+        },
+        select: { title: true, position: true, order: true, milestone: { select: { order: true } } },
+    });
+    // The earliest one, so the student is told where to go.
+    return days.sort((a, b) => a.milestone.order - b.milestone.order || a.position - b.position || a.order - b.order)[0] ?? null;
+};
+
+const practiceDayFirstError = (title: string) =>
+    new AppError(status.FORBIDDEN, `Finish the practice day "${title}" first — what comes after it opens once it's done.`);
 
 /**
  * The earliest published quiz before a lesson that the student hasn't
@@ -224,6 +266,106 @@ export const assertLessonsBeforeQuizComplete = async (
             `Finish the lessons before this quiz first — start with "${firstUnfinished.title}".`,
         );
     }
+
+    // …and every practice day before its module.
+    const courseModule = await prisma.courseModule.findUnique({
+        where: { id: quiz.moduleId },
+        select: { courseId: true, position: true, milestone: { select: { id: true, order: true } } },
+    });
+    if (!courseModule) return;
+    const practiceDay = await firstPracticeDayToDoBefore(enrollmentId, courseModule.courseId, courseModule.milestone, {
+        position: { lt: courseModule.position },
+    });
+    if (practiceDay) throw practiceDayFirstError(practiceDay.title);
+};
+
+/**
+ * A practice day or assignment opens once everything before it in the course
+ * is done: every lesson of the modules before it — in earlier milestones, and
+ * above it in its own milestone's mixed list (a module tied with it on
+ * `position` sorts first, as the learning page orders them), every one of
+ * those modules' quizzes, and every practice day before it. The rule that
+ * opens lessons one at a time, checked where a practice day is marked done or
+ * an assignment handed in, so a link or a direct API call can't skip ahead.
+ * Like `assertEarlierLessonsComplete`, it holds whether or not sequential
+ * learning is on. `practiceDayOrder` is given for a practice day: the days
+ * tied with it on `position` that sort before it come first.
+ */
+export const assertWeekItemReached = async (
+    enrollmentId: string,
+    item: { courseId: string; milestoneId: string; position: number },
+    practiceDayOrder?: number,
+) => {
+    const milestone = await prisma.milestone.findUnique({ where: { id: item.milestoneId }, select: { id: true, order: true } });
+    if (!milestone) return;
+
+    const modulesBefore: Prisma.CourseModuleWhereInput = {
+        isPublished: true,
+        milestone: { isPublished: true },
+        OR: [
+            { milestone: { order: { lt: milestone.order } } },
+            { milestoneId: item.milestoneId, position: { lte: item.position } },
+        ],
+    };
+
+    const [lessons, untakenQuiz] = await Promise.all([
+        prisma.video.findMany({
+            where: { courseId: item.courseId, isPublished: true, module: modulesBefore },
+            select: {
+                id: true,
+                title: true,
+                order: true,
+                module: { select: { order: true, position: true, milestone: { select: { order: true } } } },
+            },
+        }),
+        prisma.quiz.findFirst({
+            where: {
+                courseId: item.courseId,
+                isPublished: true,
+                module: modulesBefore,
+                attempts: { none: { enrollmentId, status: QuizAttemptStatus.COMPLETED } },
+            },
+            select: { title: true },
+        }),
+    ]);
+
+    if (lessons.length > 0) {
+        const completed = await prisma.videoProgress.findMany({
+            where: { enrollmentId, videoId: { in: lessons.map((video) => video.id) }, isCompleted: true },
+            select: { videoId: true },
+        });
+        const completedIds = new Set(completed.map((row) => row.videoId));
+        // The earliest one, so the student is told where to go.
+        const firstUnfinished = lessons
+            .filter((video) => !completedIds.has(video.id))
+            .sort(
+                (a, b) =>
+                    a.module.milestone.order - b.module.milestone.order ||
+                    a.module.position - b.module.position ||
+                    a.module.order - b.module.order ||
+                    a.order - b.order,
+            )[0];
+        if (firstUnfinished) {
+            throw new AppError(
+                status.FORBIDDEN,
+                `Finish the lessons before this first — start with "${firstUnfinished.title}".`,
+            );
+        }
+    }
+
+    if (untakenQuiz) {
+        throw new AppError(status.FORBIDDEN, `Take the quiz "${untakenQuiz.title}" first — what comes after it opens once it's done.`);
+    }
+
+    const practiceDay = await firstPracticeDayToDoBefore(
+        enrollmentId,
+        item.courseId,
+        milestone,
+        practiceDayOrder === undefined
+            ? { position: { lt: item.position } }
+            : { OR: [{ position: { lt: item.position } }, { position: item.position, order: { lt: practiceDayOrder } }] },
+    );
+    if (practiceDay) throw practiceDayFirstError(practiceDay.title);
 };
 
 /**
