@@ -1,15 +1,32 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { BookOpen, CalendarClock, ChevronRight, GraduationCap, Headphones, Radio } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { Modal, ModalBody } from "@/components/ui/modal";
 import { SafeImage } from "@/components/ui/safe-image";
+import { useNow } from "@/hooks/useNow";
 import { hasSupport } from "@/lib/courseClassification";
 import { cn, formatDateTime } from "@/lib/utils";
 import type { StudentDashboard } from "@/types/domain.types";
+
+type DashboardSupportSession = StudentDashboard["upcomingSupport"][number];
+
+/**
+ * Whether a session from the student dashboard is live right now — read from
+ * the clock, the way the server decides it (`computeLive`), not from the
+ * `isLive` the dashboard was fetched with. That answer is frozen at fetch
+ * time, and the header keeps its dashboard while the student moves around
+ * their course, so a session that ended would go on reading "live".
+ */
+export const supportLiveNow = (session: DashboardSupportSession, now: number) =>
+    session.status !== "ENDED" &&
+    session.status !== "CANCELLED" &&
+    now >= new Date(session.startTime).getTime() &&
+    now <= new Date(session.endTime).getTime();
 
 /**
  * The header's support entry point — what "Support" replaces where the
@@ -42,12 +59,21 @@ export default function SupportSessionModal({
     const [ownOpen, setOwnOpen] = useState(false);
     const open = openProp ?? ownOpen;
     const setOpen = onOpenChange ?? setOwnOpen;
+    const queryClient = useQueryClient();
+    const now = useNow();
+
+    // Opening it fetches the dashboard again: a session the mentor ended early,
+    // cancelled or added since the header loaded shows as it is now.
+    useEffect(() => {
+        if (open) void queryClient.invalidateQueries({ queryKey: ["dashboard", "student"] });
+    }, [open, queryClient]);
 
     // A previous (recorded) course holds no support sessions, so it isn't offered here.
     const allEnrollments = dashboard?.enrollments ?? [];
     const enrollments = allEnrollments.filter((enrollment) => hasSupport(enrollment.course.phase));
     const hasEnrollments = enrollments.length > 0;
-    const sessions = dashboard?.upcomingSupport ?? [];
+    // One whose end time has passed since the dashboard loaded is neither live nor coming up.
+    const sessions = (dashboard?.upcomingSupport ?? []).filter((session) => new Date(session.endTime).getTime() >= now);
 
     return (
         <>
@@ -136,7 +162,7 @@ export default function SupportSessionModal({
                                                         {enrollment.course.title}
                                                     </p>
                                                     {session ? (
-                                                        session.isLive ? (
+                                                        supportLiveNow(session, now) ? (
                                                             <Badge variant="success" className="gap-1">
                                                                 <Radio className="size-3" /> Live now
                                                             </Badge>

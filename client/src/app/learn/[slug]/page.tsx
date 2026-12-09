@@ -259,12 +259,18 @@ const isModuleQuiz = (stop: CourseStop) => stop.kind === "QUIZ" && stop.courseMo
 
 /**
  * A stop nothing after it gets past until it's done: a lesson not finished,
- * or a module's quiz not taken. A locked module's lessons aren't counted —
- * they can't be done yet.
+ * a module's quiz not taken, or a practice day not done (its first stop
+ * stands for the whole day). A locked module's lessons aren't counted — they
+ * can't be done yet.
  */
 const isOpenGate = (stop: CourseStop) =>
     (stop.kind === "VIDEO" && !stop.video.isCompleted && !stop.courseModule.isLocked) ||
-    (stop.kind === "QUIZ" && isModuleQuiz(stop) && !stop.quiz.isCompleted);
+    (stop.kind === "QUIZ" && isModuleQuiz(stop) && !stop.quiz.isCompleted) ||
+    isPracticeToDo(stop);
+
+/** A practice day's stop while the day isn't done — the server holds what comes after it back too. */
+const isPracticeToDo = (stop: CourseStop) =>
+    (stop.kind === "MATERIAL" || stop.kind === "GROUP") && stop.group.kind === "PRACTICE" && !stop.group.entry.isCompleted;
 
 /**
  * Where a returning student picks up: the first lesson or quiz they haven't
@@ -302,9 +308,24 @@ const quizOpensFor = (data: CourseLearning, stops: CourseStop[], quizId: string)
     if (stop?.kind !== "QUIZ") return false;
     if (stop.quiz.isCompleted) return true;
     // An assignment's quiz opens with its assignment, like its lessons.
-    if (!stop.courseModule) return true;
+    if (!stop.courseModule) return stop.group ? groupOpensFor(data, stops, stop.group) : true;
     if (stop.courseModule.isLocked) return false;
-    return stops.slice(0, at).every((earlier) => earlier.kind !== "VIDEO" || earlier.video.isCompleted);
+    return stops.slice(0, at).every((earlier) => (earlier.kind !== "VIDEO" || earlier.video.isCompleted) && !isPracticeToDo(earlier));
+};
+
+/**
+ * A practice day or assignment opens once everything before it is done —
+ * every lesson and module quiz ahead of it in the course, the rule that opens
+ * lessons one at a time. One already done (or handed in) stays open to look
+ * back at; staff previewing the course open anything. The server checks the
+ * same before a day is marked done or work is handed in.
+ */
+const groupOpensFor = (data: CourseLearning, stops: CourseStop[], group: WeekGroup) => {
+    if (data.isPreview || groupDone(group)) return true;
+    const at = stops.findIndex(
+        (stop) => (stop.kind === "MATERIAL" || stop.kind === "GROUP" || stop.kind === "QUIZ") && stop.group?.entry.id === group.entry.id,
+    );
+    return at >= 0 && !stops.slice(0, at).some(isOpenGate);
 };
 
 /** The assignment or practice day with this id, wherever it is in the course. */
@@ -436,14 +457,15 @@ export default function LearnPage() {
             if (stop.kind === "VIDEO") {
                 if (!reachedCurrent || stop.video.isCompleted) ids.add(stop.video.id);
                 if (!stop.video.isCompleted) reachedCurrent = true;
-            } else if (isModuleQuiz(stop) && stop.kind === "QUIZ" && !stop.quiz.isCompleted) {
+            } else if (isOpenGate(stop)) {
+                // A module's quiz not taken, or a practice day not done.
                 reachedCurrent = true;
             }
         }
         return ids;
     }, [data, stops]);
     const canOpen = (videoId: string) => !reachableIds || reachableIds.has(videoId);
-    /** The first unfinished lesson or untaken quiz — the furthest a student can go. */
+    /** The first unfinished lesson, untaken quiz or practice day still to do — the furthest a student can go. */
     const currentGate = data && !data.isPreview ? (stops.find(isOpenGate) ?? null) : null;
     /** What to do before going further, for a toast or a tooltip. */
     const finishFirstNote = (fallback: string) =>
@@ -451,7 +473,9 @@ export default function LearnPage() {
             ? `Take "${quizLabel(currentGate.quiz.title)}" first — what comes after it opens once it's done.`
             : currentGate?.kind === "VIDEO"
                 ? `Finish "${currentGate.video.title}" first — lessons open one at a time.`
-                : fallback;
+                : currentGate?.kind === "MATERIAL" || currentGate?.kind === "GROUP"
+                  ? `Finish the practice day "${currentGate.group.entry.title}" first — what comes after it opens once it's done.`
+                  : fallback;
 
     // A lesson, assignment, practice day or quiz reached via the Course
     // Outline page or a notification link ("?video=<id>" / "?assignment=<id>"
@@ -461,6 +485,14 @@ export default function LearnPage() {
     useEffect(() => {
         if (!data || initialisedFromQuery) return;
         setInitialisedFromQuery(true);
+
+        // A link to an assignment or practice day the student hasn't reached
+        // yet (a notification goes to everyone) lands on where they are instead.
+        const requestedGroup = findGroup(data, searchParams.get("assignment") ?? searchParams.get("practice") ?? "");
+        if (requestedGroup && !groupOpensFor(data, stops, requestedGroup.group)) {
+            toast.info(`That ${GROUP_LABEL[requestedGroup.group.kind].toLowerCase()} opens once you finish the lessons before it.`);
+            return;
+        }
 
         const requestedAssignment = searchParams.get("assignment");
         const owningAssignmentMilestone = requestedAssignment
@@ -670,14 +702,24 @@ export default function LearnPage() {
 
     // Should the open lesson ever be one the student hasn't reached — a
     // "Next" whose save the server turned down — take them back to their
-    // current lesson, or the quiz they still have to take. Not while saves
-    // are still on their way: the page already counts those lessons as done.
+    // current lesson, or the quiz or practice day they still have to do. Not
+    // while saves are still on their way: the page already counts those as done.
     useEffect(() => {
         if (!activeVideoId || !reachableIds || reachableIds.has(activeVideoId)) return;
         if (pendingCompletionsRef.current > 0) return;
         const current = stops.find(isOpenGate);
         if (current?.kind === "QUIZ") setActiveQuizId(current.quiz.id);
         else if (current?.kind === "VIDEO" && current.video.id !== activeVideoId) setActiveVideoId(current.video.id);
+        else if (current?.kind === "MATERIAL" || current?.kind === "GROUP") {
+            // The day, with the last lesson before it behind it (as the resume pick keeps one).
+            const lessonBehind = stops.slice(0, stops.indexOf(current)).findLast((stop) => stop.kind === "VIDEO");
+            setActiveVideoId(lessonBehind?.kind === "VIDEO" ? lessonBehind.video.id : null);
+            setActivePracticeId(current.group.entry.id);
+            setActiveMaterialId(current.kind === "MATERIAL" ? current.material.id : null);
+            setActiveAssignmentId(null);
+            setActiveQuizId(null);
+            setActiveCompleteModuleId(null);
+        }
     }, [activeVideoId, reachableIds, stops]);
 
     /** An assignment's page (brief and submission), or one of its lessons. */
@@ -723,7 +765,7 @@ export default function LearnPage() {
             toast.info(
                 currentGate?.kind === "VIDEO"
                     ? `Finish "${currentGate.video.title}" and the lessons up to the quiz first.`
-                    : "This quiz isn't open yet.",
+                    : finishFirstNote("This quiz isn't open yet."),
             );
             return;
         }
@@ -775,6 +817,19 @@ export default function LearnPage() {
         if (!data || !activeQuizId || pendingCompletionsRef.current > 0) return;
         if (!quizOpensFor(data, stops, activeQuizId)) setActiveQuizId(null);
     }, [data, stops, activeQuizId]);
+
+    // …and for a practice day or assignment the student hasn't reached: back
+    // to where they are (the resume pick, with nothing else open).
+    useEffect(() => {
+        const groupId = activeAssignmentId ?? activePracticeId;
+        if (!data || !groupId || pendingCompletionsRef.current > 0) return;
+        const found = findGroup(data, groupId);
+        if (!found || groupOpensFor(data, stops, found.group)) return;
+        setActiveAssignmentId(null);
+        setActivePracticeId(null);
+        setActiveMaterialId(null);
+        setActiveVideoId(null);
+    }, [data, stops, activeAssignmentId, activePracticeId]);
 
     /** Applies a change to one lesson in the cached course, without waiting on a refetch. */
     const patchLessonInCache = (videoId: string, patch: (video: LearningVideo) => LearningVideo) =>
@@ -847,25 +902,38 @@ export default function LearnPage() {
 
     /**
      * Marks a practice day done — "Next" from its last lesson, the way a
-     * module's lessons are finished; there's no separate button. Shown at
-     * once; the refetch confirms it (or undoes it, if the save failed).
+     * module's lessons are finished; there's no separate button. Sent through
+     * `queuePracticeComplete`.
      */
     const completePractice = useMutation({
         mutationFn: (practiceDayId: string) => practiceService.complete(practiceDayId),
-        onMutate: (practiceDayId) => {
-            void queryClient.cancelQueries({ queryKey: ["learning", slug] });
-            patchPracticeInCache(practiceDayId, true);
-        },
         onSuccess: () => {
             toast.success("Nice work — practice day done.");
             void queryClient.invalidateQueries({ queryKey: ["dashboard", "student"] });
         },
         onError: (err) => toast.error(getApiErrorMessage(err, "Couldn't mark the practice day done.")),
         onSettled: () => {
-            // A lesson save still on its way refetches the course itself once it lands.
+            pendingCompletionsRef.current -= 1;
+            // As for a lesson: refetch once the last queued save has landed.
             if (pendingCompletionsRef.current === 0) void queryClient.invalidateQueries({ queryKey: ["learning", slug] });
         },
     });
+
+    /**
+     * Marks a practice day done. Shown at once — what comes after it opens
+     * straight away; the refetch confirms it (or undoes it, if the save
+     * failed). In the same queue as lesson saves: the server marks a day done
+     * only once the lessons before it are, and completes the lessons after it
+     * only once it is.
+     */
+    const queuePracticeComplete = (practiceDayId: string) => {
+        void queryClient.cancelQueries({ queryKey: ["learning", slug] });
+        patchPracticeInCache(practiceDayId, true);
+        pendingCompletionsRef.current += 1;
+        completionQueueRef.current = completionQueueRef.current
+            .then(() => completePractice.mutateAsync(practiceDayId))
+            .catch(() => undefined);
+    };
 
     /** Sends the measured running times waiting to be saved, in one request. */
     const flushDurations = () => {
@@ -1136,19 +1204,22 @@ export default function LearnPage() {
     })();
 
     /**
-     * A lesson opens once reached, and a quiz once the lessons before it are
-     * done; anything else (a practice day, an assignment) whenever.
+     * A lesson opens once reached, a quiz once the lessons before it are done,
+     * and a practice day or assignment once everything before it is.
      */
-    const stopOpens = (stop: CourseStop) =>
-        stop.kind === "VIDEO" ? canOpen(stop.video.id) : stop.kind === "QUIZ" ? quizOpensFor(data, stops, stop.quiz.id) : true;
-    // Finishing this lesson is what opens the next one (a lesson, or a quiz
-    // right after it), so "Next" works from the current lesson as well as
-    // from any finished one. From a quiz, only once it's taken.
-    const nextOpens = Boolean(nextStop && !quizToTake && (stopOpens(nextStop) || canComplete));
-    const prevOpens = Boolean(prevStop && stopOpens(prevStop));
-    /** Why "Next" is shut, for its tooltip. */
-    const nextShutNote = quizToTake ? "Submit this quiz to go on" : finishFirstNote("Finish the lessons before it first");
-
+    const stopOpens = (stop: CourseStop) => {
+        switch (stop.kind) {
+            case "VIDEO":
+                return canOpen(stop.video.id);
+            case "QUIZ":
+                return quizOpensFor(data, stops, stop.quiz.id);
+            case "MATERIAL":
+            case "GROUP":
+                return groupOpensFor(data, stops, stop.group);
+            case "FINISH":
+                return true;
+        }
+    };
     // The practice day whose last stop is open and isn't done yet: "Next"
     // from here marks it done, like the last lesson of a module.
     const practiceToFinish = (() => {
@@ -1158,6 +1229,14 @@ export default function LearnPage() {
         const isLastStop = activeStop.kind === "GROUP" || activeStop.index === group.entry.materials.length - 1;
         return isLastStop ? group.entry : null;
     })();
+
+    // Finishing this lesson (or practice day) is what opens the next stop,
+    // so "Next" works from the current one as well as from any finished one.
+    // From a quiz, only once it's taken.
+    const nextOpens = Boolean(nextStop && !quizToTake && (stopOpens(nextStop) || canComplete || practiceToFinish));
+    const prevOpens = Boolean(prevStop && stopOpens(prevStop));
+    /** Why "Next" is shut, for its tooltip. */
+    const nextShutNote = quizToTake ? "Submit this quiz to go on" : finishFirstNote("Finish the lessons before it first");
 
     /**
      * What "Next" into a "complete" stop finishes: the practice day or
@@ -1188,7 +1267,7 @@ export default function LearnPage() {
     /** "Next": counts the open lesson (or practice day) as done, then moves on. */
     const advance = () => {
         if (activeVideo && canComplete) queueComplete(activeVideo.id);
-        if (practiceToFinish && !completePractice.isPending) completePractice.mutate(practiceToFinish.id);
+        if (practiceToFinish) queuePracticeComplete(practiceToFinish.id);
         // The page's lesson list doesn't yet show this lesson as done, so open
         // the next stop directly rather than through goTo's check.
         if (nextStop && nextOpens) openStop(nextStop);
@@ -1256,6 +1335,10 @@ export default function LearnPage() {
         onToggleRowBookmark: (videoId, bookmarked) => toggleRowBookmark.mutate({ videoId, bookmarked }),
         canOpenLesson: canOpen,
         canOpenQuiz: (quizId) => quizOpensFor(data, stops, quizId),
+        canOpenGroup: (groupId) => {
+            const found = findGroup(data, groupId);
+            return !found || groupOpensFor(data, stops, found.group);
+        },
     };
 
     return (
@@ -1633,7 +1716,7 @@ export default function LearnPage() {
                             {!data.isPreview &&
                                 !activeVideo.isLocked &&
                                 !activeVideo.isCompleted &&
-                                (blockingStop?.kind === "VIDEO" || blockingStop?.kind === "QUIZ") && (
+                                blockingStop && (
                                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
                                     <Lock className="size-4 shrink-0 text-warning-ink" aria-hidden />
                                     {blockingStop.kind === "QUIZ" ? (
@@ -1641,21 +1724,23 @@ export default function LearnPage() {
                                             This lesson will only count as complete after you take the quiz before it:{" "}
                                             <span className="font-semibold">&ldquo;{quizLabel(blockingStop.quiz.title)}&rdquo;</span>.
                                         </p>
-                                    ) : (
+                                    ) : blockingStop.kind === "MATERIAL" || blockingStop.kind === "GROUP" ? (
+                                        <p className="min-w-0 flex-1 text-foreground">
+                                            This lesson will only count as complete after you finish the practice day before it:{" "}
+                                            <span className="font-semibold">&ldquo;{blockingStop.group.entry.title}&rdquo;</span>.
+                                        </p>
+                                    ) : blockingStop.kind === "VIDEO" ? (
                                         <p className="min-w-0 flex-1 text-foreground">
                                             This lesson will only count as complete after you finish the lessons before it.
                                             Start with <span className="font-semibold">&ldquo;{blockingStop.video.title}&rdquo;</span>.
                                         </p>
-                                    )}
-                                    <Button
-                                        variant="outline"
-                                        size="sm"
-                                        className="rounded-full"
-                                        onClick={() =>
-                                            blockingStop.kind === "QUIZ" ? goToQuiz(blockingStop.quiz.id) : goTo(blockingStop.video.id)
-                                        }
-                                    >
-                                        {blockingStop.kind === "QUIZ" ? "Take the quiz" : "Go to that lesson"}{" "}
+                                    ) : null}
+                                    <Button variant="outline" size="sm" className="rounded-full" onClick={() => openStop(blockingStop)}>
+                                        {blockingStop.kind === "QUIZ"
+                                            ? "Take the quiz"
+                                            : blockingStop.kind === "VIDEO"
+                                              ? "Go to that lesson"
+                                              : "Go to the practice day"}{" "}
                                         <ChevronRight className="size-4" />
                                     </Button>
                                 </div>
@@ -1880,6 +1965,8 @@ interface CurriculumSidebarProps {
     canOpenLesson: (videoId: string) => boolean;
     /** False for a quiz whose lessons aren't all done — shown shut, not clickable. */
     canOpenQuiz: (quizId: string) => boolean;
+    /** False for a practice day or assignment with something before it still to do — shown shut, not clickable. */
+    canOpenGroup: (groupId: string) => boolean;
 }
 
 /**
@@ -1918,6 +2005,7 @@ function CurriculumSidebar({
     onToggleRowBookmark,
     canOpenLesson,
     canOpenQuiz,
+    canOpenGroup,
 }: CurriculumSidebarProps) {
     const query = search.trim().toLowerCase();
     // The course's one "complete" stop (from the whole course, not a search's matches), and whether it's open yet.
@@ -2026,9 +2114,13 @@ function CurriculumSidebar({
                     ) : (
                         <ul className="divide-y divide-border">
                             {bookmarks.map((bookmark) => {
-                                // A module's lesson opens one at a time; a practice day's any time.
+                                // A module's lesson opens one at a time; a practice day's once everything before the day is done.
                                 const videoId = bookmark.videoId;
-                                const opens = videoId ? canOpenLesson(videoId) : true;
+                                const opens = videoId
+                                    ? canOpenLesson(videoId)
+                                    : bookmark.practiceDayId
+                                      ? canOpenGroup(bookmark.practiceDayId)
+                                      : true;
                                 const isActive = videoId ? activeVideoId === videoId : activeMaterialId === bookmark.practiceMaterialId;
                                 return (
                                     <li key={videoId ?? bookmark.practiceMaterialId}>
@@ -2145,6 +2237,7 @@ function CurriculumSidebar({
                                         onToggleRowBookmark={onToggleRowBookmark}
                                         canOpenLesson={canOpenLesson}
                                         canOpenQuiz={canOpenQuiz}
+                                        canOpenGroup={canOpenGroup}
                                     />
                                 )}
                             </div>
@@ -2267,9 +2360,11 @@ function WeekRoute({
     onToggleRowBookmark,
     canOpenLesson,
     canOpenQuiz,
+    canOpenGroup,
 }: {
     canOpenLesson: (videoId: string) => boolean;
     canOpenQuiz: (quizId: string) => boolean;
+    canOpenGroup: (groupId: string) => boolean;
     activeCompleteModuleId: string | null;
     goToModuleComplete: (moduleId: string) => void;
     /**
@@ -2457,7 +2552,7 @@ function WeekRoute({
                                 <div
                                     className={cn("relative flex items-center", isActive && "bg-primary/6")}
                                     // On the row, not the disabled button — a disabled button shows no tooltip.
-                                    title={notReached ? "Opens once you finish the lessons before it" : undefined}
+                                    title={notReached ? "Opens once you finish everything before it" : undefined}
                                 >
                                     {isActive && <Marker />}
                                     <button
@@ -2605,11 +2700,14 @@ function WeekRoute({
                         (() => {
                             const { group } = item;
                             const done = groupDone(group);
+                            // Shut until everything before it is done, like a lesson not reached yet.
+                            const isShut = !canOpenGroup(group.entry.id);
                             const Icon = group.kind === "PRACTICE" ? Dumbbell : ClipboardCheck;
                             const lessons = group.entry.materials.length;
                             // Nothing once it's finished — the tick says so. "Submitted" stays: it's still waiting for its mark.
-                            const status =
-                                group.kind === "PRACTICE"
+                            const status = isShut
+                                ? "Locked"
+                                : group.kind === "PRACTICE"
                                     ? done
                                         ? null
                                         : lessons > 0
@@ -2643,10 +2741,20 @@ function WeekRoute({
                                         <span
                                             className={cn(
                                                 "relative z-10 grid size-6 shrink-0 place-items-center rounded-md",
-                                                done ? "bg-primary text-primary-foreground" : "border border-primary/40 bg-card text-primary",
+                                                done
+                                                    ? "bg-primary text-primary-foreground"
+                                                    : isShut
+                                                      ? "bg-card text-muted-foreground"
+                                                      : "border border-primary/40 bg-card text-primary",
                                             )}
                                         >
-                                            {done ? <Check className="size-3.5" strokeWidth={3} /> : <Icon className="size-3.5" />}
+                                            {done ? (
+                                                <Check className="size-3.5" strokeWidth={3} />
+                                            ) : isShut ? (
+                                                <Lock className="size-3" />
+                                            ) : (
+                                                <Icon className="size-3.5" />
+                                            )}
                                         </span>
                                         <span className="min-w-0 flex-1">
                                             <span className="block text-[0.625rem] font-semibold uppercase tracking-wider text-primary">
@@ -2671,26 +2779,39 @@ function WeekRoute({
                             const { group, material } = item;
                             const isActive = isActiveGroup(group) && activeMaterialId === material.id;
                             const done = groupDone(group);
+                            const isShut = !canOpenGroup(group.entry.id);
                             return (
-                                <button
-                                    type="button"
-                                    onClick={() => openGroup(group, material.id)}
-                                    aria-current={isActive ? "true" : undefined}
-                                    className={cn(rowClass, isActive && activeRow)}
-                                >
-                                    {isActive && <Marker />}
-                                    <Stop state={isActive ? "active" : done ? "done" : "open"} done={done} icon={MATERIAL_ICON[material.type]} />
-                                    <span
+                                // On the wrapper, not the disabled button — a disabled button shows no tooltip.
+                                <div title={isShut ? "Opens once you finish the lessons before it" : undefined}>
+                                    <button
+                                        type="button"
+                                        disabled={isShut}
+                                        onClick={() => openGroup(group, material.id)}
+                                        aria-current={isActive ? "true" : undefined}
                                         className={cn(
-                                            "min-w-0 flex-1 truncate",
-                                            isActive && "font-semibold text-primary",
-                                            done && !isActive && "text-muted-foreground",
+                                            rowClass,
+                                            "disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent",
+                                            isActive && activeRow,
                                         )}
                                     >
-                                        {material.title}
-                                    </span>
-                                    <span className="shrink-0 text-xs text-muted-foreground">{MATERIAL_KIND[material.type]}</span>
-                                </button>
+                                        {isActive && <Marker />}
+                                        <Stop
+                                            state={isShut ? "locked" : isActive ? "active" : done ? "done" : "open"}
+                                            done={done}
+                                            icon={MATERIAL_ICON[material.type]}
+                                        />
+                                        <span
+                                            className={cn(
+                                                "min-w-0 flex-1 truncate",
+                                                isActive && "font-semibold text-primary",
+                                                done && !isActive && "text-muted-foreground",
+                                            )}
+                                        >
+                                            {material.title}
+                                        </span>
+                                        <span className="shrink-0 text-xs text-muted-foreground">{MATERIAL_KIND[material.type]}</span>
+                                    </button>
+                                </div>
                             );
                         })()
                     ) : (
@@ -2700,37 +2821,46 @@ function WeekRoute({
                             const { group } = item;
                             const isActive = isActiveGroup(group) && !activeMaterialId;
                             const done = groupDone(group);
+                            const isShut = !canOpenGroup(group.entry.id);
                             return (
-                                <button
-                                    type="button"
-                                    onClick={() => openGroup(group)}
-                                    aria-current={isActive ? "true" : undefined}
-                                    className={cn(rowClass, isActive && activeRow)}
-                                >
-                                    {isActive && <Marker />}
-                                    <Stop
-                                        state={isActive ? "active" : done ? "done" : "open"}
-                                        done={done}
-                                        icon={group.kind === "PRACTICE" ? CheckCircle2 : Send}
-                                    />
-                                    <span
+                                // On the wrapper, not the disabled button — a disabled button shows no tooltip.
+                                <div title={isShut ? "Opens once you finish the lessons before it" : undefined}>
+                                    <button
+                                        type="button"
+                                        disabled={isShut}
+                                        onClick={() => openGroup(group)}
+                                        aria-current={isActive ? "true" : undefined}
                                         className={cn(
-                                            "min-w-0 flex-1 truncate",
-                                            isActive ? "font-semibold text-primary" : done && "text-muted-foreground",
+                                            rowClass,
+                                            "disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent",
+                                            isActive && activeRow,
                                         )}
                                     >
-                                        {groupPageTitle(group)}
-                                    </span>
-                                    {group.kind === "PRACTICE" ? (
-                                        <span className="shrink-0 text-xs text-muted-foreground">{done ? "Done" : "To do"}</span>
-                                    ) : group.entry.isAccepted && group.entry.score !== null ? (
-                                        <Badge variant="success">{group.entry.score}</Badge>
-                                    ) : group.entry.isSubmitted ? (
-                                        <Badge variant="secondary">Submitted</Badge>
-                                    ) : (
-                                        <span className="shrink-0 text-xs text-muted-foreground">To do</span>
-                                    )}
-                                </button>
+                                        {isActive && <Marker />}
+                                        <Stop
+                                            state={isShut ? "locked" : isActive ? "active" : done ? "done" : "open"}
+                                            done={done}
+                                            icon={group.kind === "PRACTICE" ? CheckCircle2 : Send}
+                                        />
+                                        <span
+                                            className={cn(
+                                                "min-w-0 flex-1 truncate",
+                                                isActive ? "font-semibold text-primary" : done && "text-muted-foreground",
+                                            )}
+                                        >
+                                            {groupPageTitle(group)}
+                                        </span>
+                                        {group.kind === "PRACTICE" ? (
+                                            <span className="shrink-0 text-xs text-muted-foreground">{done ? "Done" : "To do"}</span>
+                                        ) : group.entry.isAccepted && group.entry.score !== null ? (
+                                            <Badge variant="success">{group.entry.score}</Badge>
+                                        ) : group.entry.isSubmitted ? (
+                                            <Badge variant="secondary">Submitted</Badge>
+                                        ) : (
+                                            <span className="shrink-0 text-xs text-muted-foreground">To do</span>
+                                        )}
+                                    </button>
+                                </div>
                             );
                         })()
                     )}

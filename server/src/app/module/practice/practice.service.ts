@@ -2,7 +2,7 @@ import status from "http-status";
 import AppError from "../../errorHelpers/AppError";
 import { IRequestUser } from "../../interfaces/requestUser.interface";
 import { prisma } from "../../lib/prisma";
-import { assertCanManageCourse, requireEnrollment } from "../../utils/courseAccess";
+import { assertCanManageCourse, assertWeekItemReached, requireEnrollment } from "../../utils/courseAccess";
 import { logger } from "../../utils/logger";
 import { applyOrdering } from "../../utils/ordering";
 import {
@@ -188,11 +188,19 @@ const getPracticeDayForStudent = async (user: IRequestUser, practiceDayId: strin
 const markComplete = async (user: IRequestUser, practiceDayId: string, note?: string) => {
     const practiceDay = await prisma.practiceDay.findFirst({
         where: { id: practiceDayId, isPublished: true, ...PRACTICE_COURSE_FILTER },
-        select: { id: true, courseId: true },
+        select: { id: true, courseId: true, milestoneId: true, position: true, order: true },
     });
     if (!practiceDay) throw new AppError(status.NOT_FOUND, "Practice day not found.");
 
     const enrollment = await requireEnrollment(user, practiceDay.courseId);
+
+    // A day not done yet waits for everything before it; re-marking one that is just refreshes its note.
+    const alreadyDone = await prisma.practiceCompletion.findUnique({
+        where: { practiceDayId_studentId: { practiceDayId, studentId: user.userId } },
+        select: { id: true },
+    });
+    if (!alreadyDone) await assertWeekItemReached(enrollment.id, practiceDay, practiceDay.order);
+
     logger.create("Practice day completed", { practiceDayId, studentId: user.userId });
 
     const completion = await prisma.practiceCompletion.upsert({

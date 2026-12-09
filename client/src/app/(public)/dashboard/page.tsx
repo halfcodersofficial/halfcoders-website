@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import {
     ArrowRight,
     Award,
@@ -28,10 +28,10 @@ import { Progress } from "@/components/ui/progress";
 import { SafeImage } from "@/components/ui/safe-image";
 import { Skeleton } from "@/components/ui/skeleton";
 import { STUDENT_ROLES } from "@/lib/access";
-import { cn, formatDate, formatHoursMinutes } from "@/lib/utils";
+import { cn, formatDate } from "@/lib/utils";
 import { dashboardService } from "@/services";
 import { conceptualService, liveClassService } from "@/services/conceptual";
-import type { ConceptualCourseSummary } from "@/types/conceptual.types";
+import type { ConceptualCourse, ConceptualCourseSummary, ConceptualRecording } from "@/types/conceptual.types";
 import type { Enrollment, LessonType, StudentDashboard, UpNextPlan } from "@/types/domain.types";
 
 const COURSE_FILTERS = [
@@ -91,6 +91,14 @@ function StudentDashboardView() {
     // The courses with conceptual session recordings — the same list as the
     // Conceptual Sessions page, so watching one there updates the card here.
     const conceptual = useQuery({ queryKey: ["conceptual", "my-courses"], queryFn: conceptualService.myCourses });
+    // …and each one's recordings, topic by topic: the player's own query, so a
+    // recording watched there shows ticked here.
+    const conceptualCourses = useQueries({
+        queries: (conceptual.data ?? []).map((summary) => ({
+            queryKey: ["conceptual", "course", summary.course.slug],
+            queryFn: () => conceptualService.course(summary.course.slug),
+        })),
+    });
 
     if (isLoading || !data) {
         return (
@@ -125,24 +133,9 @@ function StudentDashboardView() {
         ? ownCourses.filter((enrollment) => enrollment.status === courseFilter)
         : ownCourses;
 
-    // Under them, side by side in one grid: the extras, then a card for each
-    // course with conceptual session recordings.
+    // Under them, each in a section of its own: the reward and free courses,
+    // then every conceptual session recording.
     const recordings = conceptual.data ?? [];
-    const extrasCount = rewardCourses.length + recordings.length;
-    const extras =
-        rewardCourses.length && recordings.length
-            ? {
-                  title: "More to learn",
-                  hint: "Courses that came free with yours, and the recorded conceptual classes of your courses. Any time.",
-                  accent: "bg-syn-number",
-              }
-            : rewardCourses.length
-              ? { title: "Reward & free courses", hint: "Courses that came free with yours, and free courses you joined. Learn them any time.", accent: "bg-syn-number" }
-              : {
-                    title: "Conceptual sessions",
-                    hint: "Every live conceptual class of your courses, recorded and up the day after. Watch them any time.",
-                    accent: "bg-syn-func",
-                };
 
     return (
         <div className="container-page space-y-8 py-8 sm:py-10">
@@ -232,25 +225,31 @@ function StudentDashboardView() {
                             </section>
                         )}
 
-                        {extrasCount > 0 && (
+                        {rewardCourses.length > 0 && (
                             <section aria-labelledby="extras-title">
                                 <div className="mb-5">
                                     <h2 id="extras-title" className="flex items-center gap-2.5 text-xl font-bold tracking-tight">
-                                        <span aria-hidden className={cn("h-5 w-1 rounded-full", extras.accent)} />
-                                        {extras.title}
-                                        <span className="text-base font-normal text-muted-foreground">({extrasCount})</span>
+                                        <span aria-hidden className="h-5 w-1 rounded-full bg-syn-number" />
+                                        Reward &amp; free courses
+                                        <span className="text-base font-normal text-muted-foreground">({rewardCourses.length})</span>
                                     </h2>
-                                    <p className="mt-1.5 max-w-prose text-sm text-muted-foreground">{extras.hint}</p>
+                                    <p className="mt-1.5 max-w-prose text-sm text-muted-foreground">
+                                        Courses that came free with yours, and free courses you joined. Learn them any time.
+                                    </p>
                                 </div>
                                 <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
                                     {rewardCourses.map((enrollment) => (
                                         <CourseTile key={enrollment.id} enrollment={enrollment} />
                                     ))}
-                                    {recordings.map((summary) => (
-                                        <ConceptualTile key={summary.course.id} summary={summary} />
-                                    ))}
                                 </div>
                             </section>
+                        )}
+
+                        {recordings.length > 0 && (
+                            <ConceptualSessions
+                                summaries={recordings}
+                                courses={conceptualCourses.map((query) => ({ data: query.data, isError: query.isError }))}
+                            />
                         )}
                     </div>
                 )}
@@ -434,13 +433,14 @@ function UpNext({ enrollment }: { enrollment: Enrollment & { upNext?: UpNextPlan
 }
 
 /**
- * The course as a row of its milestones, each filled by the share of its
- * lessons done, with a marker where the next lesson sits. Pointer-transparent,
- * so the stage's link still takes the click.
+ * The whole course as one bar, filled by the share of its lessons done, with
+ * a marker at the end of the fill while there's a next lesson to go to.
+ * Pointer-transparent, so the stage's link still takes the click.
  */
 function CourseRoute({ plan, milestoneLabel, progress }: { plan: UpNextPlan; milestoneLabel: string; progress: number }) {
     const currentId = plan.nextLesson?.milestone.id;
     const current = plan.milestones.find((m) => m.id === currentId);
+    const share = Math.min(1, plan.completedLessons / plan.totalLessons);
 
     return (
         <div className="pointer-events-none border-t border-white/10 px-6 pb-6 pt-5 sm:px-8">
@@ -464,29 +464,25 @@ function CourseRoute({ plan, milestoneLabel, progress }: { plan: UpNextPlan; mil
                 </p>
             </div>
 
-            <ol className="mt-3 flex gap-1" aria-label={`${plan.completedLessons} of ${plan.totalLessons} lessons done`}>
-                {plan.milestones.map((milestone, index) => {
-                    const share = milestone.totalLessons ? milestone.completedLessons / milestone.totalLessons : 0;
-                    const isCurrent = milestone.id === currentId;
-                    return (
-                        <li key={milestone.id} className="relative h-1.5 flex-1 rounded-full bg-white/10">
-                            {share > 0 && (
-                                <span
-                                    className="up-next-fill absolute inset-y-0 left-0 rounded-full bg-syn-string"
-                                    style={{ width: `${share * 100}%`, animationDelay: `${300 + index * 70}ms` }}
-                                />
-                            )}
-                            {isCurrent && (
-                                <span
-                                    aria-hidden
-                                    className="up-next-marker absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white"
-                                    style={{ left: `${share * 100}%`, animationDelay: `${450 + index * 70}ms` }}
-                                />
-                            )}
-                        </li>
-                    );
-                })}
-            </ol>
+            <div
+                role="img"
+                aria-label={`${plan.completedLessons} of ${plan.totalLessons} lessons done`}
+                className="relative mt-3 h-1.5 rounded-full bg-white/10"
+            >
+                {share > 0 && (
+                    <span
+                        className="up-next-fill absolute inset-y-0 left-0 rounded-full bg-syn-string"
+                        style={{ width: `${share * 100}%`, animationDelay: "300ms" }}
+                    />
+                )}
+                {plan.nextLesson && (
+                    <span
+                        aria-hidden
+                        className="up-next-marker absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white"
+                        style={{ left: `${share * 100}%`, animationDelay: "450ms" }}
+                    />
+                )}
+            </div>
         </div>
     );
 }
@@ -958,98 +954,150 @@ function CourseTile({ enrollment }: { enrollment: Enrollment }) {
     );
 }
 
-/** A recording added in the last three days that the student hasn't watched yet. */
-const FRESH_MS = 3 * 24 * 60 * 60 * 1000;
-
-const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
-
 /**
- * One course's conceptual session recordings, as a tile beside the courses:
- * the course's picture with how many recordings it has and how many are
- * watched, the one to watch next, and the way into the player — at that one.
+ * Every conceptual session recording of the student's courses, in a section
+ * of its own under the courses: course by course (named when there's more
+ * than one), topic by topic, each recording a card that opens the player at
+ * it — ticked once watched.
  */
-function ConceptualTile({ summary }: { summary: ConceptualCourseSummary }) {
-    const { course, next, latest } = summary;
-    const href = `/learn/${course.slug}/conceptual${next ? `?session=${next.id}` : ""}`;
-    const allWatched = summary.watched >= summary.recordings;
-    const isFresh = Boolean(latest && latest.id === next?.id && Date.now() - new Date(latest.addedAt).getTime() < FRESH_MS);
+function ConceptualSessions({
+    summaries,
+    courses,
+}: {
+    summaries: ConceptualCourseSummary[];
+    /** Each summary's recordings, in the same order. */
+    courses: { data: ConceptualCourse | undefined; isError: boolean }[];
+}) {
+    const total = summaries.reduce((sum, summary) => sum + summary.recordings, 0);
+    const watched = summaries.reduce((sum, summary) => sum + summary.watched, 0);
+    const several = summaries.length > 1;
 
     return (
-        <article className="group flex flex-col overflow-hidden rounded-card border border-border bg-card transition-[border-color,box-shadow] hover:border-primary/50 hover:shadow-card-hover">
-            <Link href={href} tabIndex={-1} aria-hidden className="relative aspect-video overflow-hidden bg-secondary">
-                <SafeImage
-                    src={course.thumbnail}
-                    alt=""
-                    fill
-                    sizes="(max-width: 640px) 100vw, 420px"
-                    className="object-cover transition-transform duration-500 group-hover:scale-[1.04]"
-                    fallback={<Clapperboard className="size-8 text-muted-foreground" />}
-                />
-                {/* A dark band and a play button: this card opens videos, not a course. */}
-                <span className="absolute inset-0 bg-linear-to-t from-black/70 via-black/10 to-transparent" />
-                <span className="absolute left-1/2 top-1/2 grid size-14 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-primary shadow-[0_10px_30px_-6px_rgb(116_50_240/0.8)] ring-4 ring-white/15 transition-transform duration-300 group-hover:scale-110">
-                    <svg viewBox="0 0 24 24" className="ml-0.5 size-6 fill-white" aria-hidden>
-                        <path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" />
-                    </svg>
-                </span>
-                <span className="absolute right-2.5 top-2.5 inline-flex items-center gap-2 rounded-sm bg-editor/85 py-1 pl-1 pr-2.5 text-xs font-semibold text-editor-fg shadow-lg">
-                    {allWatched ? (
-                        <span className="grid size-7 place-items-center rounded-full bg-success">
-                            <CheckCircle2 className="size-4" />
+        <section aria-labelledby="conceptual-title">
+            <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+                <div className="min-w-0">
+                    <h2 id="conceptual-title" className="flex items-center gap-2.5 text-xl font-bold tracking-tight">
+                        <span aria-hidden className="h-5 w-1 rounded-full bg-syn-func" />
+                        Conceptual sessions
+                        <span className="text-base font-normal text-muted-foreground">({total})</span>
+                    </h2>
+                    <p className="mt-1.5 max-w-prose text-sm text-muted-foreground">
+                        Every live conceptual class of your courses, recorded and up the day after. Watch them any time
+                        <span className="tabular-nums"> — {watched === total ? "all watched" : `${watched} of ${total} watched`}</span>.
+                    </p>
+                </div>
+                <Button asChild size="sm" variant="outline">
+                    <Link href="/conceptual-sessions">
+                        <Clapperboard /> All recordings
+                    </Link>
+                </Button>
+            </div>
+
+            <div className="space-y-8">
+                {summaries.map((summary, index) => {
+                    const { data, isError } = courses[index] ?? { data: undefined, isError: false };
+                    const topics = data?.topics.filter((topic) => topic.sessions.length > 0) ?? [];
+                    return (
+                        <div key={summary.course.id} className="space-y-6">
+                            {several && (
+                                <h3 className="flex items-center gap-2 font-semibold leading-snug">
+                                    <BookOpen className="size-4 shrink-0 text-syn-func" aria-hidden />
+                                    <span className="min-w-0 truncate">{summary.course.title}</span>
+                                </h3>
+                            )}
+
+                            {isError ? (
+                                <p className="rounded-card border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+                                    Couldn&apos;t load these recordings.{" "}
+                                    <Link href={`/learn/${summary.course.slug}/conceptual`} className="font-medium text-primary hover:underline">
+                                        Open them in the player
+                                    </Link>
+                                    .
+                                </p>
+                            ) : !data ? (
+                                <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                                    {Array.from({ length: Math.min(summary.recordings, 3) }, (_, i) => (
+                                        <li key={i}>
+                                            <Skeleton className="aspect-video rounded-card" />
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : (
+                                topics.map((topic) => {
+                                    const topicWatched = topic.sessions.filter((session) => session.isWatched).length;
+                                    return (
+                                        <div key={topic.id}>
+                                            <p className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+                                                <Video className="size-4 shrink-0 text-syn-func" aria-hidden />
+                                                <span className="font-semibold">{topic.title}</span>
+                                                <span className="text-xs tabular-nums text-muted-foreground">
+                                                    {topicWatched === topic.sessions.length
+                                                        ? "All watched"
+                                                        : `${topicWatched}/${topic.sessions.length} watched`}
+                                                </span>
+                                            </p>
+                                            <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                                                {topic.sessions.map((session) => (
+                                                    <RecordingCard key={session.id} slug={summary.course.slug} session={session} />
+                                                ))}
+                                            </ul>
+                                        </div>
+                                    );
+                                })
+                            )}
+                        </div>
+                    );
+                })}
+            </div>
+        </section>
+    );
+}
+
+/** One recording: its picture, length and title, ticked once watched. Opens the player at it. */
+function RecordingCard({ slug, session }: { slug: string; session: ConceptualRecording }) {
+    return (
+        <li>
+            <Link
+                href={`/learn/${slug}/conceptual?session=${session.id}`}
+                className="group flex h-full flex-col overflow-hidden rounded-card border border-border bg-card transition-[border-color,box-shadow] hover:border-primary/50 hover:shadow-card-hover"
+            >
+                <span className="relative block aspect-video overflow-hidden bg-secondary">
+                    <SafeImage
+                        src={session.thumbnail}
+                        alt=""
+                        fill
+                        sizes="(max-width: 640px) 100vw, 300px"
+                        className="object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                        fallback={<Clapperboard className="size-7 text-muted-foreground" />}
+                    />
+                    <span className="absolute inset-0 bg-linear-to-t from-black/60 via-black/5 to-transparent" />
+                    <span className="absolute left-1/2 top-1/2 grid size-11 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-primary shadow-[0_10px_30px_-6px_rgb(116_50_240/0.8)] ring-4 ring-white/15 transition-transform duration-300 group-hover:scale-110">
+                        <svg viewBox="0 0 24 24" className="ml-0.5 size-5 fill-white" aria-hidden>
+                            <path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5z" />
+                        </svg>
+                    </span>
+                    {session.isWatched && (
+                        <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-sm bg-editor/85 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-white">
+                            <CheckCircle2 className="size-3.5 text-success" aria-hidden /> Watched
                         </span>
-                    ) : (
-                        <ProgressRing value={(summary.watched / summary.recordings) * 100} size={28} stroke={3} fillIn trackClassName="stroke-white/25">
-                            <span aria-hidden />
-                        </ProgressRing>
                     )}
-                    <span className="tabular-nums">
-                        {summary.watched}/{summary.recordings} watched
+                    {session.durationLabel && (
+                        <span className="absolute bottom-2 right-2 rounded-sm bg-editor/85 px-1.5 py-0.5 font-mono text-[0.6875rem] font-semibold tabular-nums text-white">
+                            {session.durationLabel}
+                        </span>
+                    )}
+                </span>
+                <span className="px-3.5 pb-3.5 pt-3">
+                    <span
+                        className={cn(
+                            "line-clamp-2 text-sm font-semibold leading-snug transition-colors group-hover:text-primary",
+                            session.isWatched && "text-muted-foreground",
+                        )}
+                    >
+                        {session.title}
                     </span>
                 </span>
-                <span className="absolute bottom-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-sm bg-editor/85 px-2 py-1 font-mono text-xs font-semibold text-white">
-                    <Clapperboard className="size-3.5" aria-hidden />
-                    {plural(summary.recordings, "recording")}
-                    {summary.totalDuration > 0 && <span className="font-normal text-white/70">· {formatHoursMinutes(summary.totalDuration)}</span>}
-                </span>
             </Link>
-
-            <div className="flex flex-1 flex-col px-4 pb-4 pt-3.5">
-                <p className="flex items-center gap-2 text-xs font-semibold text-syn-func">
-                    <Video className="size-3.5" aria-hidden />
-                    Conceptual sessions
-                    {isFresh && <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[0.6875rem] font-semibold text-primary">New recording</span>}
-                </p>
-                <h3 className="mt-1.5 line-clamp-2 font-bold leading-snug tracking-tight">
-                    <Link href={href} className="transition-colors hover:text-primary">
-                        {course.title}
-                    </Link>
-                </h3>
-                <p className="mt-2 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                    {next ? (
-                        <>
-                            <Play className="size-3.5 shrink-0 fill-current text-primary" aria-hidden />
-                            <span className="shrink-0">{summary.watched > 0 ? "Up next:" : "Start with:"}</span>
-                            <span className="truncate font-medium text-foreground">{next.title}</span>
-                        </>
-                    ) : (
-                        <>
-                            <CheckCircle2 className="size-3.5 shrink-0 text-success" aria-hidden />
-                            You&apos;ve watched every recording so far.
-                        </>
-                    )}
-                </p>
-
-                <div className="mt-auto flex flex-wrap items-center gap-2 pt-5">
-                    <Button asChild size="sm" className="px-4">
-                        <Link href={href}>{next ? (summary.watched > 0 ? "Continue watching" : "Start watching") : "Watch again"}</Link>
-                    </Button>
-                    <Button asChild size="sm" variant="outline">
-                        <Link href="/conceptual-sessions">
-                            <Clapperboard /> All recordings
-                        </Link>
-                    </Button>
-                </div>
-            </div>
-        </article>
+        </li>
     );
 }

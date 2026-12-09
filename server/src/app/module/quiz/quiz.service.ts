@@ -14,6 +14,7 @@ import {
     assertCanManageCourse,
     assertLessonsBeforeQuizComplete,
     assertModuleUnlocked,
+    assertWeekItemReached,
     requireEnrollment,
 } from "../../utils/courseAccess";
 import { logger } from "../../utils/logger";
@@ -477,7 +478,7 @@ const submitQuiz = async (
             courseId: true,
             moduleId: true,
             position: true,
-            assignment: { select: { isPublished: true } },
+            assignment: { select: { isPublished: true, milestoneId: true, position: true } },
             questions: { select: { id: true, options: { select: { id: true, isCorrect: true } } } },
         },
     });
@@ -491,6 +492,10 @@ const submitQuiz = async (
     if (quiz.moduleId) {
         await assertModuleUnlocked(enrollment.id, quiz.moduleId);
         await assertLessonsBeforeQuizComplete(enrollment.id, { moduleId: quiz.moduleId, position: quiz.position });
+    }
+    // An assignment's waits for everything before its assignment, as the assignment does.
+    if (quiz.assignment) {
+        await assertWeekItemReached(enrollment.id, { courseId: quiz.courseId, ...quiz.assignment });
     }
 
     const questionsById = new Map(quiz.questions.map((question) => [question.id, question]));
