@@ -1236,6 +1236,34 @@ html.lenis body {
   }
 }
 
+/* ---- Offer popup (components/shared/OfferModal.tsx) ------------------------
+   The campaign picture rises in like any modal here, only a touch slower for
+   its size; a band of light crosses the picture's own Claim Offer button now
+   and then. */
+.offer-pop[data-state="open"]   { animation: modal-rise-in 0.45s cubic-bezier(0.22, 1, 0.36, 1); }
+.offer-pop[data-state="closed"] { animation: modal-rise-out 0.18s ease-in forwards; }
+
+.offer-sheen {
+  background-image: linear-gradient(100deg, transparent 15%, rgb(255 255 255 / 0.45) 50%, transparent 85%);
+  animation: offer-sheen 3.6s ease-in-out 1s infinite;
+}
+
+@keyframes offer-sheen {
+  0%        { transform: translateX(0) skewX(-16deg); }
+  40%, 100% { transform: translateX(450%) skewX(-16deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .offer-pop[data-state="open"],
+  .offer-pop[data-state="closed"] {
+    animation: none;
+  }
+
+  .offer-sheen {
+    display: none;
+  }
+}
+
 /* The maintenance page's progress bar, sweeping across while the update runs. */
 @keyframes maintenance-progress {
   0% { transform: translateX(-110%); }
