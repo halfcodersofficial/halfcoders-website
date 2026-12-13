@@ -1,6 +1,7 @@
 import { dehydrate, HydrationBoundary, QueryClient } from "@tanstack/react-query";
 import type { Metadata } from "next";
 import JsonLd from "@/components/shared/JsonLd";
+import OfferModal from "@/components/shared/OfferModal";
 import { CATALOGUE_SORTS, filtersQuery, sectionFilters } from "@/lib/catalogueQuery";
 import { COURSE_PHASES } from "@/lib/courseClassification";
 import envConfig from "@/lib/envConfig";
@@ -65,6 +66,8 @@ export default async function CoursesPage() {
             <HydrationBoundary state={catalogue}>
                 <CourseCatalogue />
             </HydrationBoundary>
+            {/* "/" lands here, so a visit that starts here gets the homepage's offer popup too */}
+            <OfferModal show="landing" />
         </>
     );
 }

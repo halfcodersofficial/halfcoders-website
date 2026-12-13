@@ -14,6 +14,7 @@ import HomeTicker from "@/components/home/HomeTicker";
 import HomeWhy from "@/components/home/HomeWhy";
 import { FAQ } from "@/components/home/content";
 import JsonLd from "@/components/shared/JsonLd";
+import OfferModal from "@/components/shared/OfferModal";
 import { BRAND_NAME } from "@/lib/brand";
 import { faqJsonLd, pageMetadata } from "@/lib/seo";
 
@@ -84,6 +85,9 @@ export default function HomePage() {
 
             {/* The ask, and a terminal printing what every course gives */}
             <HomeCta />
+
+            {/* The current offer (lib/offer.ts), on every visit while it runs */}
+            <OfferModal />
         </div>
     );
 }
