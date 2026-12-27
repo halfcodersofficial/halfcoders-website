@@ -7,6 +7,7 @@ import QueryProvider from "@/providers/QueryProvider";
 import ThemeProvider, { ThemedToaster } from "@/providers/ThemeProvider";
 import { BRAND_NAME, DEFAULT_SOCIAL_IMAGE } from "@/lib/brand";
 import envConfig from "@/lib/envConfig";
+import { DEVTOOLS_EARLY_GUARD_SCRIPT } from "@/lib/security/devtoolsProtection";
 import { cn } from "@/lib/utils";
 import "./globals.css";
 
@@ -146,13 +147,19 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             {/* Browser extensions (e.g. ColorZilla's cz-shortcut-listen) add
                 attributes to <body> before React hydrates. */}
             <body className="min-h-dvh" suppressHydrationWarning>
+                {envConfig.devtoolsProtection && (
+                    <script
+                        dangerouslySetInnerHTML={{ __html: DEVTOOLS_EARLY_GUARD_SCRIPT }}
+                    />
+                )}
                 <ThemeProvider>
                     <QueryProvider>
-                        <DevToolsGuard />
-                        {children}
-                        <SiteListeners />
-                        <SlowServerNotice />
-                        <ThemedToaster />
+                        <DevToolsGuard>
+                            {children}
+                            <SiteListeners />
+                            <SlowServerNotice />
+                            <ThemedToaster />
+                        </DevToolsGuard>
                     </QueryProvider>
                 </ThemeProvider>
             </body>

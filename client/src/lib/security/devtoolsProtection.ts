@@ -1,245 +1,119 @@
 /**
- * DevTools protection
- * (main code/client/src/lib/security/devtoolsProtection.ts), in Half Coders'
- * colours.
+ * Hardened DevTools protection for Half Coders.
  *
- * On only when NEXT_PUBLIC_ENABLE_DEVTOOLS_PROTECTION is "true", which the
- * production image sets (Dockerfile.prod); unset, as in local dev, every
- * browser tool works normally. A custom NEXT_PUBLIC_ variable because Next
- * overrides NODE_ENV per command.
+ * Enabled by default in production builds (see lib/envConfig.ts); set
+ * NEXT_PUBLIC_ENABLE_DEVTOOLS_PROTECTION=false only for a debug build.
+ * In local dev it stays off unless explicitly set to "true".
+ *
+ * Layers:
+ *  1. Early inline script (DEVTOOLS_EARLY_GUARD_SCRIPT) registered before hydration.
+ *  2. Layout-independent shortcut blocking using both e.code and e.key
+ *     (covers macOS Cmd+Option dead keys and Bangla/non-Latin layouts).
+ *  3. Capture-phase contextmenu, dragstart, copy/cut (outside inputs) and
+ *     user-select suppression.
+ *  4. Multi-layer desktop detection:
+ *     - Dynamic main-thread `debugger` probe (fresh Function each tick so
+ *       "Never pause here" cannot permanently bypass it).
+ *     - Dedicated Web Worker `debugger` probe (fresh Function each tick).
+ *     - Chromium/Brave `console.table` vs `console.log` timing differential
+ *       (detects open DevTools even when breakpoints are deactivated with Ctrl+F8).
+ *     - Non-Chromium (Firefox/Safari) RegExp toString + Image id getter probes.
+ *     - Bottom-docked resize delta trigger (ignores zoom and window resizes).
+ *  5. Sticky lockout: once tripped, media/iframes are paused & blanked and
+ *     subscribers (DevToolsGuard) unmount the application tree so Brave
+ *     Shields "Block element" cannot reveal live DOM beneath an overlay.
  */
 import { BRAND_NAME, SITE_DOMAIN } from "@/lib/brand";
 import envConfig from "@/lib/envConfig";
 
-// Capture the native console methods at MODULE LOAD — before overrideConsole()
-// swaps them for no-ops. The console-based DevTools probe needs a real
-// console.debug to trigger the property getter, and the security banner needs
-// a real console.log/warn to actually print.
+type Listener = (blocked: boolean) => void;
+
+const noop = () => {};
+
+// Capture native APIs at module load — before overrideConsole() silences console.
 const nativeConsole = {
-    debug: console.debug.bind(console),
-    log: console.log.bind(console),
-    warn: console.warn.bind(console),
+    debug: typeof console !== "undefined" && typeof console.debug === "function" ? console.debug.bind(console) : noop,
+    log: typeof console !== "undefined" && typeof console.log === "function" ? console.log.bind(console) : noop,
+    warn: typeof console !== "undefined" && typeof console.warn === "function" ? console.warn.bind(console) : noop,
+    table: typeof console !== "undefined" && typeof console.table === "function" ? console.table.bind(console) : noop,
+    clear: typeof console !== "undefined" && typeof console.clear === "function" ? console.clear.bind(console) : noop,
 };
 
+const NativeFunction = Function;
+const nativeNow =
+    typeof performance !== "undefined" && typeof performance.now === "function"
+        ? performance.now.bind(performance)
+        : () => Date.now();
+
+// ─── Module State ───────────────────────────────────────────────────────────
+
 let devtoolsOpen = false;
-let warningOverlay: HTMLDivElement | null = null;
+let cleanupFn: (() => void) | null = null;
+let stopProbesFn: (() => void) | null = null;
 
-// ─── Mobile Detection ───────────────────────────────────────────────────────
+const subscribers = new Set<Listener>();
 
-// DevTools detection is for computers only. On a phone or tablet, DevTools
-// can only be opened from a computer plugged into it — a developer scenario,
-// not a visitor one, and that person can open the site on the computer
-// anyway. Meanwhile the probes misfire there: main-thread jank on a mobile
-// CPU pushes the debugger timing past its threshold, and in-app browsers
-// (Facebook, Messenger) wrap the console and read what's logged, tripping the
-// console probe. So none of the checks run on these devices.
-//
-// The user agent alone doesn't say so: an iPad by default, and an iPhone or
-// Android phone asking for the "desktop site", send a computer's user agent
-// ("Macintosh", "X11; Linux"). Touch as the main pointer does say so — a
-// Windows touch laptop still has a mouse or trackpad as its main pointer.
-function isMobileDevice() {
+let fallbackHost: HTMLDivElement | null = null;
+let fallbackObserver: MutationObserver | null = null;
+let fallbackAttrName = "";
+
+let visibilityEpoch = 0;
+let lastVisibilityChangeAt = 0;
+let probeSeq = 0;
+let mainTickCount = 0;
+let consecutiveTableHits = 0;
+let evalAvailable: boolean | null = null;
+
+// Pre-allocated payload for the Chromium console.table vs console.log probe.
+let tableProbeRows: Record<string, string>[] | null = null;
+
+function getTableProbeRows(): Record<string, string>[] {
+    if (tableProbeRows) return tableProbeRows;
+    const rows: Record<string, string>[] = [];
+    for (let r = 0; r < 45; r++) {
+        const row: Record<string, string> = {};
+        for (let c = 0; c < 16; c++) {
+            row[`c${c}`] = `${r}_${c}`;
+        }
+        rows.push(row);
+    }
+    tableProbeRows = rows;
+    return rows;
+}
+
+// ─── Device & Crawler Detection ─────────────────────────────────────────────
+
+// DevTools detection targets desktop browsers only. On phones/tablets, remote
+// DevTools requires a plugged-in computer, while mobile CPU jank and in-app
+// browsers (Facebook, Messenger) can cause false positives on timing/console
+// probes. Touch as the primary pointer distinguishes phones/tablets (including
+// iPadOS and mobile "desktop site" mode) from Windows touch laptops.
+function isMobileDevice(): boolean {
     if (typeof navigator === "undefined" || typeof window === "undefined") return false;
     const ua = navigator.userAgent;
     const isTouch = navigator.maxTouchPoints > 0 || "ontouchstart" in window;
     const isMobileUA = /Android|iPhone|iPad|iPod|Mobi/i.test(ua);
-    // A real Mac reports no touch points; an iPad or iPhone in desktop mode reports several.
     const isAppleDesktopMode = /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1;
     const touchIsMainPointer = window.matchMedia?.("(pointer: coarse)").matches ?? false;
     return isTouch && (isMobileUA || isAppleDesktopMode || touchIsMainPointer);
 }
 
-// ─── Crawler Detection ──────────────────────────────────────────────────────
+const CRAWLER_UA_SOURCE =
+    "Googlebot|Google-InspectionTool|AdsBot-Google|Storebot-Google|Chrome-Lighthouse|PageSpeed|PTST|bingbot|BingPreview|Applebot|YandexBot|DuckDuckBot|Baiduspider|HeadlessChrome";
+const CRAWLER_UA = new RegExp(CRAWLER_UA_SOURCE, "i");
 
-// Search engines render pages in headless Chrome driven over the DevTools
-// protocol, which the probes below can mistake for open DevTools. The warning
-// would then cover the page, and Google would index "Developer Tools
-// Detected" in place of the content. A crawler has nothing to hide from, so
-// none of this runs for one. Named one by one: a loose /bot/ also matches
-// visitors' phones (Cubot). Link-preview bots (Facebook, WhatsApp) run no
-// script, so they needn't be listed.
-const CRAWLER_UA =
-    /Googlebot|Google-InspectionTool|AdsBot-Google|Storebot-Google|Chrome-Lighthouse|bingbot|BingPreview|Applebot|YandexBot|DuckDuckBot|Baiduspider|HeadlessChrome/i;
-
-function isCrawler() {
+function isCrawler(): boolean {
     return typeof navigator !== "undefined" && CRAWLER_UA.test(navigator.userAgent);
 }
 
-// ─── DevTools Detection ─────────────────────────────────────────────────────
-
-function createWarningOverlay() {
-    if (warningOverlay) return;
-
-    warningOverlay = document.createElement("div");
-    warningOverlay.id = "devtools-warning-overlay";
-    warningOverlay.style.cssText = `
-        position: fixed;
-        inset: 0;
-        z-index: 2147483647;
-        background: rgba(26, 13, 61, 0.96);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        font-family: system-ui, -apple-system, sans-serif;
-        backdrop-filter: blur(8px);
-    `;
-
-    warningOverlay.innerHTML = `
-        <div style="text-align:center;color:#fff;max-width:480px;padding:2rem;">
-            <div style="font-size:4rem;margin-bottom:1rem;">🛡️</div>
-            <h2 style="font-size:1.5rem;font-weight:800;margin-bottom:0.75rem;color:#f87171;">
-                Developer Tools Detected
-            </h2>
-            <p style="font-size:0.95rem;color:#cbd5e1;line-height:1.6;margin-bottom:1.5rem;">
-                For security reasons, this application does not allow Developer Tools to be open.
-                Please close Developer Tools to continue using the application.
-            </p>
-            <div style="display:inline-block;padding:0.5rem 1.5rem;border-radius:0.75rem;background:#7432f0;color:#fff;font-weight:700;font-size:0.875rem;">
-                Close DevTools to continue
-            </div>
-        </div>
-    `;
-
-    document.body.appendChild(warningOverlay);
+function isChromiumDesktop(): boolean {
+    if (typeof window === "undefined" || typeof navigator === "undefined") return false;
+    return "chrome" in window || /Chrome|Chromium|Edg|Brave|OPR/i.test(navigator.userAgent);
 }
 
-function removeWarningOverlay() {
-    if (warningOverlay) {
-        warningOverlay.remove();
-        warningOverlay = null;
-    }
-}
+// ─── Self-XSS Warning Banner ────────────────────────────────────────────────
 
-// No size-based check (window.outerWidth/Height minus innerWidth/Height over
-// some threshold). That gap grows for plenty besides docked DevTools — page
-// zoom above 100%, the browser's side panel, split view (two tabs in one
-// window), a bookmarks bar plus a system title bar, an infobar — and it
-// covered the page for admins with no DevTools open. Docked DevTools are
-// caught by the debugger-timing probe below anyway.
-
-// Console-based detection (catches undocked DevTools too)
-// Uses a getter on a logged object — the getter only fires when DevTools
-// is open and tries to display the object.
-let consoleDetected = false;
-
-function checkDevToolsByConsole() {
-    const el = new Image();
-    Object.defineProperty(el, "id", {
-        get: () => {
-            consoleDetected = true;
-        },
-    });
-
-    // Clear and re-check: if DevTools is open, the getter fires immediately
-    consoleDetected = false;
-
-    // Use the NATIVE console.debug captured at module load — the public
-    // console.debug has been replaced with a no-op by overrideConsole().
-    nativeConsole.debug(el);
-    return consoleDetected;
-}
-
-// Debugger-timing detection (catches DevTools docked or undocked). A
-// `debugger` statement is a no-op when DevTools is closed, but pauses
-// execution when it is open — so the elapsed time spikes.
-//
-// CRITICAL: the statement must be built from a STRING via `new Function`, not
-// written as a literal `debugger;`. The production minifier drops literal
-// `debugger` statements as dead code, which silently disables this detector
-// in the deployed bundle. Hiding it inside a string defeats that pass.
-// Requires `script-src` to permit eval — Half Coders sets no CSP, so it's allowed;
-// still guarded with try/catch in case a stricter policy is introduced later.
-let debuggerProbe: (() => void) | null | undefined;
-
-function getDebuggerProbe(): (() => void) | null {
-    if (debuggerProbe !== undefined) return debuggerProbe;
-    try {
-        debuggerProbe = new Function("debugger") as () => void;
-    } catch {
-        // eval blocked by CSP — fall back to console detection only.
-        debuggerProbe = null;
-    }
-    return debuggerProbe;
-}
-
-function checkDevToolsByDebugger() {
-    const probe = getDebuggerProbe();
-    if (!probe) return false;
-    const start = performance.now();
-    probe();
-    return performance.now() - start > 100;
-}
-
-function checkDevTools() {
-    // Computers only — initDevToolsProtection never starts this on a phone or tablet.
-    const isOpen = checkDevToolsByConsole() || checkDevToolsByDebugger();
-
-    if (isOpen && !devtoolsOpen) {
-        devtoolsOpen = true;
-        createWarningOverlay();
-    } else if (!isOpen && devtoolsOpen) {
-        devtoolsOpen = false;
-        removeWarningOverlay();
-    }
-}
-
-// ─── Keyboard Shortcut Blocking ─────────────────────────────────────────────
-
-function blockShortcuts(e: KeyboardEvent) {
-    // F12
-    if (e.key === "F12") {
-        e.preventDefault();
-        e.stopPropagation();
-        return false;
-    }
-
-    const ctrlOrMeta = e.ctrlKey || e.metaKey;
-
-    // Ctrl/Cmd + Shift + I (Inspector)
-    if (ctrlOrMeta && e.shiftKey && (e.key === "I" || e.key === "i")) {
-        e.preventDefault();
-        e.stopPropagation();
-        return false;
-    }
-
-    // Ctrl/Cmd + Shift + J (Console)
-    if (ctrlOrMeta && e.shiftKey && (e.key === "J" || e.key === "j")) {
-        e.preventDefault();
-        e.stopPropagation();
-        return false;
-    }
-
-    // Ctrl/Cmd + Shift + C (Element picker)
-    if (ctrlOrMeta && e.shiftKey && (e.key === "C" || e.key === "c")) {
-        e.preventDefault();
-        e.stopPropagation();
-        return false;
-    }
-
-    // Ctrl/Cmd + U (View source)
-    if (ctrlOrMeta && !e.shiftKey && (e.key === "U" || e.key === "u")) {
-        e.preventDefault();
-        e.stopPropagation();
-        return false;
-    }
-}
-
-// ─── Context Menu Blocking ──────────────────────────────────────────────────
-
-function blockContextMenu(e: MouseEvent) {
-    e.preventDefault();
-    e.stopPropagation();
-    return false;
-}
-
-// ─── Console Override ───────────────────────────────────────────────────────
-
-function overrideConsole() {
-    // Show a styled self-XSS scam warning FIRST, using the native console
-    // methods captured at module load (the public ones are about to be
-    // no-op'd below). This banner is the single most useful part of this
-    // module: it protects non-technical users from "paste this in the
-    // console" account-takeover social engineering.
+function printSecurityBanner() {
     nativeConsole.log(
         "%c🛡️ Security Warning",
         "color: #f87171; font-size: 2rem; font-weight: 900; text-shadow: 1px 1px 2px rgba(0,0,0,0.3);",
@@ -255,9 +129,359 @@ function overrideConsole() {
         `%c${BRAND_NAME} — ${SITE_DOMAIN}`,
         "color: #7c2cf6; font-size: 0.85rem; font-weight: 600;",
     );
+}
 
-    // Now silence all console methods
-    const noop = () => {};
+// ─── Lockout Handling ───────────────────────────────────────────────────────
+
+function neutralizeActiveMedia() {
+    if (typeof document === "undefined") return;
+    document.querySelectorAll("video, audio").forEach((el) => {
+        const media = el as HTMLMediaElement;
+        try {
+            media.pause();
+            media.muted = true;
+            if (media.src) {
+                media.removeAttribute("src");
+                media.load();
+            }
+        } catch {
+            // Ignore restricted media elements
+        }
+    });
+    document.querySelectorAll("iframe").forEach((frame) => {
+        try {
+            frame.setAttribute("src", "about:blank");
+            frame.style.visibility = "hidden";
+        } catch {
+            // Ignore cross-origin frame restrictions
+        }
+    });
+}
+
+function removeFallbackLock() {
+    fallbackObserver?.disconnect();
+    fallbackObserver = null;
+    if (fallbackHost) {
+        fallbackHost.remove();
+        fallbackHost = null;
+    }
+    fallbackAttrName = "";
+}
+
+function mountFallbackLock() {
+    if (fallbackHost || typeof document === "undefined" || !document.body) return;
+
+    const token = Math.random().toString(36).slice(2, 10);
+    fallbackAttrName = `data-hc-${token}`;
+
+    const host = document.createElement("div");
+    host.setAttribute(fallbackAttrName, "1");
+    host.style.cssText =
+        "all:initial;position:fixed;inset:0;z-index:2147483647;display:block;width:100vw;height:100vh;";
+
+    const shadow = host.attachShadow({ mode: "closed" });
+    const wrapper = document.createElement("div");
+    wrapper.style.cssText = [
+        "position:fixed",
+        "inset:0",
+        "z-index:2147483647",
+        "background:rgba(26,13,61,0.98)",
+        "color:#f8fafc",
+        "display:flex",
+        "align-items:center",
+        "justify-content:center",
+        "font-family:system-ui,-apple-system,sans-serif",
+        "padding:24px",
+        "text-align:center",
+    ].join(";");
+
+    wrapper.innerHTML = `
+        <div style="max-width:460px;">
+            <h2 style="margin:0 0 12px;font-size:1.5rem;font-weight:800;color:#f87171;">
+                Developer Tools Detected
+            </h2>
+            <p style="margin:0 0 20px;font-size:0.95rem;line-height:1.6;color:#cbd5e1;">
+                For security reasons, ${BRAND_NAME} does not allow Developer Tools to stay open.
+                Please close Developer Tools and reload to continue.
+            </p>
+            <button type="button" style="cursor:pointer;border:0;border-radius:12px;background:#7432f0;color:#fff;font-weight:700;font-size:0.9rem;padding:10px 22px;">
+                Close DevTools &amp; Reload
+            </button>
+        </div>
+    `;
+    const btn = wrapper.querySelector("button");
+    btn?.addEventListener("click", () => window.location.reload());
+
+    shadow.appendChild(wrapper);
+    document.body.appendChild(host);
+    fallbackHost = host;
+
+    fallbackObserver?.disconnect();
+    fallbackObserver = new MutationObserver(() => {
+        if (!devtoolsOpen || !fallbackHost || subscribers.size > 0) return;
+        if (!document.body.contains(fallbackHost)) {
+            document.body.appendChild(fallbackHost);
+        }
+        fallbackHost.style.display = "block";
+        fallbackHost.style.visibility = "visible";
+    });
+    fallbackObserver.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["style", "class", "hidden"],
+    });
+}
+
+function notifySubscribers() {
+    subscribers.forEach((listener) => {
+        try {
+            listener(devtoolsOpen);
+        } catch {
+            // Keep notifying remaining listeners
+        }
+    });
+}
+
+function tripLockout() {
+    if (devtoolsOpen) return;
+    devtoolsOpen = true;
+
+    // Stop active probes so the locked screen stays responsive for reload.
+    stopProbesFn?.();
+    stopProbesFn = null;
+
+    neutralizeActiveMedia();
+    nativeConsole.clear();
+    printSecurityBanner();
+
+    if (subscribers.size > 0) {
+        removeFallbackLock();
+        notifySubscribers();
+    } else {
+        mountFallbackLock();
+    }
+}
+
+// ─── Detection Probes ───────────────────────────────────────────────────────
+
+function canUseDynamicFunction(): boolean {
+    if (evalAvailable !== null) return evalAvailable;
+    try {
+        new NativeFunction("return 0;");
+        evalAvailable = true;
+    } catch {
+        evalAvailable = false;
+    }
+    return evalAvailable;
+}
+
+// Dynamic main-thread `debugger` probe: creates a fresh Function with a unique
+// comment on every tick so V8 assigns a new script ID, defeating Brave/Chrome's
+// "Never pause here" breakpoint suppression.
+function checkDevToolsByDebugger(): boolean {
+    if (document.hidden || !canUseDynamicFunction()) return false;
+    const epoch = visibilityEpoch;
+    let fn: () => void;
+    try {
+        fn = new NativeFunction(`/*${++probeSeq}*/debugger`) as () => void;
+    } catch {
+        evalAvailable = false;
+        return false;
+    }
+    const start = nativeNow();
+    fn();
+    const elapsed = nativeNow() - start;
+    if (document.hidden || epoch !== visibilityEpoch) return false;
+    return elapsed > 90;
+}
+
+// Chromium/Brave differential probe: console.table formats tables dramatically
+// slower than console.log when DevTools console is open — even if breakpoints
+// are deactivated via Ctrl+F8.
+function checkDevToolsByTable(): boolean {
+    if (document.hidden || !isChromiumDesktop()) return false;
+    const rows = getTableProbeRows();
+    const epoch = visibilityEpoch;
+
+    const logStart = nativeNow();
+    nativeConsole.log(rows);
+    const logMs = nativeNow() - logStart;
+
+    const tableStart = nativeNow();
+    nativeConsole.table(rows);
+    const tableMs = nativeNow() - tableStart;
+
+    nativeConsole.clear();
+    printSecurityBanner();
+
+    if (document.hidden || epoch !== visibilityEpoch) {
+        consecutiveTableHits = 0;
+        return false;
+    }
+
+    if (tableMs > 8 && tableMs > Math.max(logMs, 0.2) * 8) {
+        consecutiveTableHits += 1;
+    } else {
+        consecutiveTableHits = 0;
+    }
+    return consecutiveTableHits >= 2;
+}
+
+// Non-Chromium (Firefox / Safari) console getter probes.
+function checkDevToolsByGetters(): boolean {
+    if (document.hidden || isChromiumDesktop()) return false;
+
+    let hit = false;
+    const re = /./;
+    re.toString = () => {
+        hit = true;
+        return "";
+    };
+    nativeConsole.debug(re);
+    if (hit) return true;
+
+    const img = new Image();
+    Object.defineProperty(img, "id", {
+        get() {
+            hit = true;
+            return "";
+        },
+    });
+    nativeConsole.debug(img);
+    return hit;
+}
+
+function checkDevTools() {
+    if (devtoolsOpen || document.hidden) return;
+    mainTickCount += 1;
+
+    if (checkDevToolsByDebugger()) {
+        tripLockout();
+        return;
+    }
+
+    if (isChromiumDesktop()) {
+        if (mainTickCount % 2 === 0 && checkDevToolsByTable()) {
+            tripLockout();
+        }
+    } else if (checkDevToolsByGetters()) {
+        tripLockout();
+    }
+}
+
+// Dedicated Web Worker `debugger` probe runs on a separate thread so it still
+// catches Brave/Chromium DevTools even when main-thread timing is busy.
+function createDebuggerWorker(): { worker: Worker; url: string } | null {
+    if (typeof Worker === "undefined" || typeof Blob === "undefined" || typeof URL === "undefined") {
+        return null;
+    }
+    if (!canUseDynamicFunction()) return null;
+
+    const code = `
+        var n = 0;
+        setInterval(function () {
+            try {
+                var fn = new Function("/*" + (++n) + "*/debugger");
+                var t0 = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+                fn();
+                var t1 = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
+                var dt = t1 - t0;
+                if (dt > 90) postMessage({ t: dt });
+            } catch (e) {}
+        }, 450);
+    `;
+
+    try {
+        const blob = new Blob([code], { type: "application/javascript" });
+        const url = URL.createObjectURL(blob);
+        const worker = new Worker(url);
+        return { worker, url };
+    } catch {
+        return null;
+    }
+}
+
+// ─── Layout-Independent Input Blocking ──────────────────────────────────────
+
+const SHIFT_DEV_CODES = new Set(["KeyI", "KeyJ", "KeyC", "KeyK", "KeyE", "KeyM", "KeyS"]);
+const SHIFT_DEV_KEYS = new Set(["i", "j", "c", "k", "e", "m", "s"]);
+const ALT_DEV_CODES = new Set(["KeyI", "KeyJ", "KeyC", "KeyU", "KeyK", "KeyE"]);
+const ALT_DEV_KEYS = new Set(["i", "j", "c", "u", "k", "e"]);
+
+function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    return target.closest("input, textarea, [contenteditable='true']") !== null;
+}
+
+function stopEvent(e: Event): false {
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === "function") {
+        e.stopImmediatePropagation();
+    }
+    return false;
+}
+
+function blockShortcuts(e: KeyboardEvent) {
+    const code = e.code || "";
+    const key = (e.key || "").toLowerCase();
+
+    // F12 (handled on both keydown and keyup)
+    if (code === "F12" || e.key === "F12" || e.keyCode === 123) {
+        return stopEvent(e);
+    }
+
+    if (e.type === "keyup") return;
+
+    // Hardware ContextMenu key or Shift+F10
+    if (
+        code === "ContextMenu" ||
+        e.key === "ContextMenu" ||
+        (e.shiftKey && (code === "F10" || e.key === "F10"))
+    ) {
+        return stopEvent(e);
+    }
+
+    const ctrlOrMeta = e.ctrlKey || e.metaKey;
+    if (!ctrlOrMeta) return;
+
+    // Ctrl/Cmd + Shift + I/J/C/K/E/M/S (intentionally leaves Z/Redo allowed)
+    if (e.shiftKey && (SHIFT_DEV_CODES.has(code) || SHIFT_DEV_KEYS.has(key))) {
+        return stopEvent(e);
+    }
+
+    // Ctrl/Cmd + Alt/Option + I/J/C/U/K/E (macOS dead-key safe via e.code)
+    if (e.altKey && (ALT_DEV_CODES.has(code) || ALT_DEV_KEYS.has(key))) {
+        return stopEvent(e);
+    }
+
+    // Ctrl/Cmd + U (View source) or Ctrl/Cmd + S (Save page as)
+    if (!e.shiftKey && !e.altKey && (code === "KeyU" || key === "u" || code === "KeyS" || key === "s")) {
+        return stopEvent(e);
+    }
+}
+
+function blockContextMenu(e: MouseEvent) {
+    return stopEvent(e);
+}
+
+function blockCopyCut(e: ClipboardEvent) {
+    if (isEditableTarget(e.target)) return;
+    return stopEvent(e);
+}
+
+function blockDragStart(e: DragEvent) {
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.getAttribute("draggable") === "true")) return;
+    e.preventDefault();
+}
+
+// ─── Console Override ───────────────────────────────────────────────────────
+
+function overrideConsole() {
+    printSecurityBanner();
+
     const methods: (keyof Console)[] = [
         "log", "warn", "error", "debug", "info", "table", "trace",
         "dir", "dirxml", "group", "groupCollapsed", "groupEnd",
@@ -274,15 +498,18 @@ function overrideConsole() {
     }
 }
 
-// ─── Source Selection Block ─────────────────────────────────────────────────
+// ─── Text Selection Blocking ────────────────────────────────────────────────
+
+const SELECTION_STYLE_ID = "hc-selection-guard";
 
 function blockTextSelection() {
+    if (typeof document === "undefined" || !document.body) return;
     document.body.style.userSelect = "none";
     document.body.style.webkitUserSelect = "none";
 
-    // Allow text selection in input/textarea elements for usability
+    if (document.getElementById(SELECTION_STYLE_ID)) return;
     const style = document.createElement("style");
-    style.id = "devtools-protection-style";
+    style.id = SELECTION_STYLE_ID;
     style.textContent = `
         input, textarea, [contenteditable="true"] {
             user-select: text !important;
@@ -293,63 +520,155 @@ function blockTextSelection() {
 }
 
 function restoreTextSelection() {
-    document.body.style.userSelect = "";
-    document.body.style.webkitUserSelect = "";
-    const style = document.getElementById("devtools-protection-style");
-    if (style) style.remove();
+    if (typeof document === "undefined") return;
+    if (document.body) {
+        document.body.style.userSelect = "";
+        document.body.style.webkitUserSelect = "";
+    }
+    document.getElementById(SELECTION_STYLE_ID)?.remove();
 }
 
-// ─── Drag Prevention ────────────────────────────────────────────────────────
+// ─── Early Pre-Hydration Inline Script ──────────────────────────────────────
 
-function blockDragStart(e: DragEvent) {
-    // Allow drag on actual drag-enabled elements (file inputs, etc.)
-    const target = e.target as HTMLElement;
-    if (target.tagName === "INPUT" || target.getAttribute("draggable") === "true") return;
-    e.preventDefault();
-}
+/**
+ * Compact inline script injected at the start of <body> when protection is
+ * enabled so right-click, drag and DevTools shortcuts are blocked before React
+ * hydrates. Matches the layout-independent rules in blockShortcuts().
+ */
+export const DEVTOOLS_EARLY_GUARD_SCRIPT = `(function(){try{if(/${CRAWLER_UA_SOURCE}/i.test(navigator.userAgent))return;var stop=function(e){e.preventDefault();e.stopPropagation();if(e.stopImmediatePropagation)e.stopImmediatePropagation();return false;};var sc={KeyI:1,KeyJ:1,KeyC:1,KeyK:1,KeyE:1,KeyM:1,KeyS:1},sk={i:1,j:1,c:1,k:1,e:1,m:1,s:1},ac={KeyI:1,KeyJ:1,KeyC:1,KeyU:1,KeyK:1,KeyE:1},ak={i:1,j:1,c:1,u:1,k:1,e:1};var onKey=function(e){var c=e.code||"",k=(e.key||"").toLowerCase();if(c==="F12"||e.key==="F12"||e.keyCode===123)return stop(e);if(e.type==="keyup")return;if(c==="ContextMenu"||e.key==="ContextMenu"||(e.shiftKey&&(c==="F10"||e.key==="F10")))return stop(e);if(!(e.ctrlKey||e.metaKey))return;if(e.shiftKey&&(sc[c]||sk[k]))return stop(e);if(e.altKey&&(ac[c]||ak[k]))return stop(e);if(!e.shiftKey&&!e.altKey&&(c==="KeyU"||k==="u"||c==="KeyS"||k==="s"))return stop(e);};window.addEventListener("keydown",onKey,true);window.addEventListener("keyup",onKey,true);window.addEventListener("contextmenu",stop,true);window.addEventListener("dragstart",function(e){var t=e.target;if(t&&t.tagName!=="INPUT"&&!(t.getAttribute&&t.getAttribute("draggable")==="true"))e.preventDefault();},true);}catch(_){}})();`;
 
 // ─── Public API ─────────────────────────────────────────────────────────────
 
-let cleanupFn: (() => void) | null = null;
+export function isDevToolsBlocked(): boolean {
+    return devtoolsOpen;
+}
+
+export function subscribeDevToolsProtection(listener: Listener): () => void {
+    subscribers.add(listener);
+    if (devtoolsOpen) {
+        removeFallbackLock();
+        listener(true);
+    }
+    return () => {
+        subscribers.delete(listener);
+    };
+}
 
 export function initDevToolsProtection() {
-    // Only run when protection is explicitly enabled, and never for a crawler
+    if (typeof window === "undefined" || typeof document === "undefined") return;
     if (!envConfig.devtoolsProtection || isCrawler()) return;
-
-    // Prevent double-init
     if (cleanupFn) return;
 
-    // Override console methods
     overrideConsole();
 
-    // Block keyboard shortcuts (capture phase to intercept before browser)
-    document.addEventListener("keydown", blockShortcuts, true);
+    // Capture phase on window intercepts before page listeners and early script.
+    window.addEventListener("keydown", blockShortcuts, true);
+    window.addEventListener("keyup", blockShortcuts, true);
+    window.addEventListener("contextmenu", blockContextMenu, true);
+    window.addEventListener("copy", blockCopyCut, true);
+    window.addEventListener("cut", blockCopyCut, true);
+    window.addEventListener("dragstart", blockDragStart, true);
 
-    // Block right-click context menu
-    document.addEventListener("contextmenu", blockContextMenu, true);
-
-    // Block text selection (except inputs)
     blockTextSelection();
 
-    // Block drag
-    document.addEventListener("dragstart", blockDragStart, true);
-
-    // Periodic DevTools check (console + debugger), on a computer only — see isMobileDevice().
     const watching = !isMobileDevice();
-    const interval = watching ? setInterval(checkDevTools, 1500) : undefined;
-    if (watching) {
+    let interval: ReturnType<typeof setInterval> | undefined;
+    let workerBundle: { worker: Worker; url: string } | null = null;
+    let handleResize: (() => void) | null = null;
+    let handleVisibility: (() => void) | null = null;
+
+    const stopProbes = () => {
+        if (interval !== undefined) {
+            clearInterval(interval);
+            interval = undefined;
+        }
+        if (workerBundle) {
+            workerBundle.worker.terminate();
+            URL.revokeObjectURL(workerBundle.url);
+            workerBundle = null;
+        }
+        if (handleResize) {
+            window.removeEventListener("resize", handleResize);
+            handleResize = null;
+        }
+        if (handleVisibility) {
+            document.removeEventListener("visibilitychange", handleVisibility);
+            handleVisibility = null;
+        }
+    };
+
+    if (watching && !devtoolsOpen) {
+        let prevMetrics = {
+            outerW: window.outerWidth,
+            outerH: window.outerHeight,
+            innerH: window.innerHeight,
+            dpr: window.devicePixelRatio || 1,
+        };
+
+        handleVisibility = () => {
+            visibilityEpoch += 1;
+            lastVisibilityChangeAt = nativeNow();
+            consecutiveTableHits = 0;
+            if (document.visibilityState === "visible" && !devtoolsOpen) {
+                checkDevTools();
+            }
+        };
+        document.addEventListener("visibilitychange", handleVisibility);
+
+        handleResize = () => {
+            if (devtoolsOpen) return;
+            const outerW = window.outerWidth;
+            const outerH = window.outerHeight;
+            const innerH = window.innerHeight;
+            const dpr = window.devicePixelRatio || 1;
+
+            const sameZoom = Math.abs(dpr - prevMetrics.dpr) < 0.01;
+            const sameOuterH = Math.abs(outerH - prevMetrics.outerH) <= 8;
+            const sameOuterW = Math.abs(outerW - prevMetrics.outerW) <= 8;
+            const suddenBottomDock = prevMetrics.innerH - innerH >= 180;
+
+            prevMetrics = { outerW, outerH, innerH, dpr };
+
+            if (sameZoom && sameOuterH && sameOuterW && suddenBottomDock) {
+                tripLockout();
+                return;
+            }
+            checkDevTools();
+        };
+        window.addEventListener("resize", handleResize);
+
+        stopProbesFn = stopProbes;
+        interval = setInterval(checkDevTools, 750);
+
+        workerBundle = createDebuggerWorker();
+        if (workerBundle) {
+            workerBundle.worker.onmessage = () => {
+                if (devtoolsOpen || document.hidden) return;
+                if (nativeNow() - lastVisibilityChangeAt < 400) return;
+                tripLockout();
+            };
+        }
+
+        lastVisibilityChangeAt = nativeNow();
         checkDevTools();
-        // Docking DevTools resizes the page — check again straight away.
-        window.addEventListener("resize", checkDevTools);
+    } else if (devtoolsOpen) {
+        if (subscribers.size > 0) {
+            notifySubscribers();
+        } else {
+            mountFallbackLock();
+        }
     }
 
     cleanupFn = () => {
-        document.removeEventListener("keydown", blockShortcuts, true);
-        document.removeEventListener("contextmenu", blockContextMenu, true);
-        document.removeEventListener("dragstart", blockDragStart, true);
-        window.removeEventListener("resize", checkDevTools);
-        clearInterval(interval);
-        removeWarningOverlay();
+        window.removeEventListener("keydown", blockShortcuts, true);
+        window.removeEventListener("keyup", blockShortcuts, true);
+        window.removeEventListener("contextmenu", blockContextMenu, true);
+        window.removeEventListener("copy", blockCopyCut, true);
+        window.removeEventListener("cut", blockCopyCut, true);
+        window.removeEventListener("dragstart", blockDragStart, true);
+        stopProbes();
+        stopProbesFn = null;
+        removeFallbackLock();
         restoreTextSelection();
         cleanupFn = null;
     };

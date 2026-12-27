@@ -3,6 +3,8 @@ import { OPTIMIZED_IMAGE_HOSTS } from "./src/lib/imageHosts";
 
 const nextConfig: NextConfig = {
     reactStrictMode: true,
+    productionBrowserSourceMaps: false,
+    poweredByHeader: false,
     // Dev only: Next's "N" button defaults to the bottom-left corner, which
     // is where the admin console keeps the account controls and sign-out.
     devIndicators: { position: "bottom-right" },

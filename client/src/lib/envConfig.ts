@@ -16,10 +16,13 @@ const envConfig = {
     isProduction: process.env.NODE_ENV === "production",
     /**
      * Blocks DevTools, the console and right-click (lib/security/devtoolsProtection).
-     * The production image turns it on; local dev leaves it off so the
-     * browser's tools keep working.
+     * Enabled by default in production builds (set NEXT_PUBLIC_ENABLE_DEVTOOLS_PROTECTION=false
+     * to disable for a debug build); local dev leaves it off unless set to "true".
      */
-    devtoolsProtection: process.env.NEXT_PUBLIC_ENABLE_DEVTOOLS_PROTECTION === "true",
+    devtoolsProtection:
+        process.env.NEXT_PUBLIC_ENABLE_DEVTOOLS_PROTECTION === "true" ||
+        (process.env.NODE_ENV === "production" &&
+            process.env.NEXT_PUBLIC_ENABLE_DEVTOOLS_PROTECTION !== "false"),
 } as const;
 
 export default envConfig;
