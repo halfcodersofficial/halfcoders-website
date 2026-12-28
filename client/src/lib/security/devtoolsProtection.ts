@@ -61,13 +61,14 @@ let visibilityEpoch = 0;
 let lastVisibilityChangeAt = 0;
 let probeSeq = 0;
 let consecutiveTableHits = 0;
+let consecutiveDebuggerHits = 0;
 let evalAvailable: boolean | null = null;
 let webglDesktopGpu: boolean | null = null;
 let confirmTimer: ReturnType<typeof setTimeout> | undefined;
 
 // Pre-allocated payload for the Chromium console.table vs console.log probe.
-// 50 rows sharing one 500-key object = 25,000 cells for DevTools to render
-// with minimal memory overhead.
+// 100 rows sharing one 500-key object = 50,000 cells for DevTools to render
+// with minimal memory overhead (< 0.15ms when closed, 30-250ms when open).
 let tableProbeRows: Record<string, string>[] | null = null;
 
 function getTableProbeRows(): Record<string, string>[] {
@@ -77,7 +78,7 @@ function getTableProbeRows(): Record<string, string>[] {
         row[`c${i}`] = `${i}`;
     }
     const rows: Record<string, string>[] = [];
-    for (let r = 0; r < 50; r++) {
+    for (let r = 0; r < 100; r++) {
         rows.push(row);
     }
     tableProbeRows = rows;
@@ -85,6 +86,17 @@ function getTableProbeRows(): Record<string, string>[] {
 }
 
 // ─── Device & Crawler Detection ─────────────────────────────────────────────
+
+function hasV8Engine(): boolean {
+    return typeof (Error as unknown as { captureStackTrace?: unknown }).captureStackTrace === "function";
+}
+
+function isInAppBrowser(): boolean {
+    return (
+        typeof navigator !== "undefined" &&
+        /FBAN|FBAV|FB_IAB|Instagram|Messenger|Line\/|MicroMessenger|WhatsApp/i.test(navigator.userAgent)
+    );
+}
 
 const DESKTOP_GPU_RE =
     /NVIDIA|GeForce|RTX|GTX|Quadro|Radeon|AMD |Direct3D|D3D11|D3D9|Intel\(R\)|Intel.*Graphics|Mesa|llvmpipe|SwiftShader|Apple M[1-9]/i;
@@ -121,51 +133,71 @@ function hasDesktopWebGLRenderer(): boolean {
 }
 
 // Detects when a desktop browser's DevTools Device Toolbar is emulating a
-// phone or tablet (e.g. Brave/Chrome "Dimensions: iPhone 16").
+// phone/tablet (e.g. Brave/Chrome "Dimensions: iPhone 16" or "Dimensions: Responsive").
 function isEmulatedMobileDevice(): boolean {
     if (typeof navigator === "undefined" || typeof window === "undefined") return false;
     const ua = navigator.userAgent;
     const isMobileUA = /Android|iPhone|iPad|iPod|Mobi/i.test(ua);
-    if (!isMobileUA) return false;
 
-    // 1. Real iOS browsers run WebKit/JSC where Error.captureStackTrace is absent.
-    const hasV8StackCapture =
-        typeof (Error as unknown as { captureStackTrace?: unknown }).captureStackTrace === "function";
-    if (/iPhone|iPad|iPod/i.test(ua) && hasV8StackCapture) return true;
+    if (isMobileUA) {
+        // 1. Real iOS browsers run WebKit/JSC where Error.captureStackTrace is absent.
+        if (/iPhone|iPad|iPod/i.test(ua) && hasV8Engine()) return true;
 
-    // 2. Real mobile browsers never expose a desktop GPU renderer via WebGL.
-    if (hasDesktopWebGLRenderer()) return true;
+        // 2. Real mobile browsers never expose a desktop GPU renderer via WebGL.
+        if (hasDesktopWebGLRenderer()) return true;
 
-    // 3. Real mobile browsers never have a large desktop outer/inner chrome gap.
-    if (
-        window.outerWidth > 0 &&
-        window.outerHeight > 0 &&
-        (window.outerWidth - window.innerWidth > 180 || window.outerHeight - window.innerHeight > 260)
-    ) {
+        // 3. Real mobile browsers never have a large desktop outer/inner chrome gap.
+        if (
+            window.outerWidth > 0 &&
+            window.outerHeight > 0 &&
+            (window.outerWidth - window.innerWidth > 180 || window.outerHeight - window.innerHeight > 260)
+        ) {
+            return true;
+        }
+
+        return false;
+    }
+
+    const isTouch = navigator.maxTouchPoints > 0 || "ontouchstart" in window;
+    const touchIsMainPointer = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+    const hoverNone = window.matchMedia?.("(hover: none)").matches ?? false;
+
+    // 4. Desktop UA with forced phone-width (<740px) + coarse/no-hover touch emulation:
+    //    real desktop/laptops have fine pointer + hover; real iPad desktop mode is >=744px
+    //    and WebKit; real Android "Desktop site" forces a 980px viewport.
+    if (isTouch && touchIsMainPointer && hoverNone && window.innerWidth > 0 && window.innerWidth < 740) {
         return true;
     }
 
     return false;
 }
 
-// DevTools detection targets desktop browsers only. On real phones/tablets,
-// remote DevTools requires a plugged-in computer, while mobile CPU jank and
-// in-app browsers (Facebook, Messenger) can cause false positives on timing or
-// console probes. Touch as the primary pointer distinguishes real phones and
-// tablets (including iPadOS and mobile "desktop site" mode) from touch laptops
-// and DevTools Responsive/Device emulation.
-function isMobileDevice(): boolean {
+// Skip probes only for in-app WebViews (which wrap console) and non-V8 mobile
+// browsers (real iPhones/iPads including Desktop mode, and Firefox Android).
+// All Chromium/V8 browsers — including Brave/Chrome Device Toolbar in
+// Responsive, iPhone or Pixel mode on Linux/Windows/macOS — keep probes active.
+function shouldSkipAllProbes(): boolean {
     if (typeof navigator === "undefined" || typeof window === "undefined") return false;
-    if (isEmulatedMobileDevice()) return false;
+    if (isInAppBrowser()) return true;
+    if (hasV8Engine()) return false;
     const ua = navigator.userAgent;
-    // Never classify Windows desktop UA as mobile (prevents DevTools Responsive mode bypass).
-    if (/Windows NT/i.test(ua)) return false;
     const isTouch = navigator.maxTouchPoints > 0 || "ontouchstart" in window;
     const isMobileUA = /Android|iPhone|iPad|iPod|Mobi/i.test(ua);
-    const hasDesktopChromeGap = window.outerWidth > 0 && window.outerWidth - window.innerWidth > 180;
-    const isAppleDesktopMode = /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1 && !hasDesktopChromeGap;
-    const touchIsMainPointer = (window.matchMedia?.("(pointer: coarse)").matches ?? false) && !hasDesktopChromeGap;
+    const isAppleDesktopMode = /Macintosh/i.test(ua) && navigator.maxTouchPoints > 1;
+    const touchIsMainPointer = window.matchMedia?.("(pointer: coarse)").matches ?? false;
     return isTouch && (isMobileUA || isAppleDesktopMode || touchIsMainPointer);
+}
+
+// Genuine Android V8 phones use conservative thresholds and skip desktop
+// geometry checks so they never false-positive on mobile CPU jank or keyboards.
+function isMobileSafeV8Mode(): boolean {
+    if (typeof navigator === "undefined" || typeof window === "undefined") return false;
+    if (!hasV8Engine() || isEmulatedMobileDevice()) return false;
+    const ua = navigator.userAgent;
+    const isMobileUA = /Android|iPhone|iPad|iPod|Mobi/i.test(ua);
+    const isTouch = navigator.maxTouchPoints > 0 || "ontouchstart" in window;
+    const touchIsMainPointer = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+    return isMobileUA && isTouch && touchIsMainPointer;
 }
 
 // Zoom-invariant estimate of extra horizontal/vertical browser chrome beyond
@@ -367,20 +399,35 @@ function canUseDynamicFunction(): boolean {
 // Dynamic main-thread `debugger` probe: creates a fresh Function with a unique
 // comment on every tick so V8 assigns a new script ID, defeating Brave/Chrome's
 // "Never pause here" breakpoint suppression.
-function checkDevToolsByDebugger(): boolean {
-    if (document.hidden || !canUseDynamicFunction()) return false;
+function checkDevToolsByDebugger(mobileSafe: boolean): boolean {
+    if (document.hidden || !canUseDynamicFunction()) {
+        consecutiveDebuggerHits = 0;
+        return false;
+    }
     const epoch = visibilityEpoch;
     let fn: () => void;
     try {
         fn = new NativeFunction(`/*${++probeSeq}*/debugger`) as () => void;
     } catch {
         evalAvailable = false;
+        consecutiveDebuggerHits = 0;
         return false;
     }
     const start = nativeNow();
     fn();
     const elapsed = nativeNow() - start;
-    if (document.hidden || epoch !== visibilityEpoch) return false;
+    if (document.hidden || epoch !== visibilityEpoch) {
+        consecutiveDebuggerHits = 0;
+        return false;
+    }
+    if (mobileSafe) {
+        if (elapsed > 250) {
+            consecutiveDebuggerHits += 1;
+            return consecutiveDebuggerHits >= 2;
+        }
+        consecutiveDebuggerHits = 0;
+        return false;
+    }
     return elapsed > 90;
 }
 
@@ -388,7 +435,7 @@ function checkDevToolsByDebugger(): boolean {
 // slower than console.log when DevTools console is open — even if breakpoints
 // are deactivated via Ctrl+F8. Accounts for Brave's ~1ms performance.now()
 // coarsening and uses docked-panel geometry for fast single-tick corroboration.
-function checkDevToolsByTable(): boolean {
+function checkDevToolsByTable(mobileSafe: boolean): boolean {
     if (document.hidden || !isChromiumDesktop()) return false;
     const rows = getTableProbeRows();
     const epoch = visibilityEpoch;
@@ -410,15 +457,39 @@ function checkDevToolsByTable(): boolean {
 
     const baseline = Math.max(logMs, 0.5);
 
-    // Fast path: corroborated by docked DevTools panel geometry (avoids false
+    if (mobileSafe) {
+        if (tableMs > 20 && tableMs > baseline * 8) {
+            consecutiveTableHits += 1;
+            if (consecutiveTableHits >= 2) {
+                return true;
+            }
+            if (confirmTimer === undefined && !devtoolsOpen) {
+                confirmTimer = setTimeout(() => {
+                    confirmTimer = undefined;
+                    checkDevTools();
+                }, 120);
+            }
+        } else {
+            consecutiveTableHits = 0;
+        }
+        return false;
+    }
+
+    // Fast path 1: corroborated by docked DevTools panel geometry (avoids false
     // positives from Brave Split View or Side Panel when DevTools is closed).
     if (hasDockedPanelHint() && tableMs > 4 && tableMs > baseline * 3) {
         consecutiveTableHits = 0;
         return true;
     }
 
-    // Standalone path: catches undocked DevTools even with Ctrl+F8 active.
-    if (tableMs > 8 && tableMs > baseline * 4) {
+    // Fast path 2: extreme unmistakable spike (catches undocked + Ctrl+F8 on Tick 0).
+    if (tableMs > 20 && tableMs > baseline * 10) {
+        consecutiveTableHits = 0;
+        return true;
+    }
+
+    // Standard path: catches undocked DevTools even with Ctrl+F8 active.
+    if (tableMs > 6 && tableMs > baseline * 4) {
         consecutiveTableHits += 1;
         if (consecutiveTableHits >= 2) {
             return true;
@@ -467,8 +538,10 @@ function checkDevTools() {
         return;
     }
 
+    const mobileSafe = isMobileSafeV8Mode();
+
     // Bottom-docked DevTools panel: no desktop browser has a 260px+ bottom bar.
-    if (!isMobileDevice()) {
+    if (!mobileSafe) {
         const { extraH } = getDockedPanelDeficit();
         if (window.outerHeight >= 500 && extraH >= 260) {
             tripLockout();
@@ -476,13 +549,13 @@ function checkDevTools() {
         }
     }
 
-    if (checkDevToolsByDebugger()) {
+    if (checkDevToolsByDebugger(mobileSafe)) {
         tripLockout();
         return;
     }
 
     if (isChromiumDesktop()) {
-        if (checkDevToolsByTable()) {
+        if (checkDevToolsByTable(mobileSafe)) {
             tripLockout();
         }
     } else if (checkDevToolsByGetters()) {
@@ -492,7 +565,7 @@ function checkDevTools() {
 
 // Dedicated Web Worker `debugger` probe runs on a separate thread so it still
 // catches Brave/Chromium DevTools even when main-thread timing is busy.
-function createDebuggerWorker(): { worker: Worker; url: string } | null {
+function createDebuggerWorker(thresholdMs: number): { worker: Worker; url: string } | null {
     if (typeof Worker === "undefined" || typeof Blob === "undefined" || typeof URL === "undefined") {
         return null;
     }
@@ -507,7 +580,7 @@ function createDebuggerWorker(): { worker: Worker; url: string } | null {
                 fn();
                 var t1 = (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now();
                 var dt = t1 - t0;
-                if (dt > 90) postMessage({ t: dt });
+                if (dt > ${thresholdMs}) postMessage({ t: dt });
             } catch (e) {}
         }, 450);
     `;
@@ -691,7 +764,7 @@ export function initDevToolsProtection() {
 
     blockTextSelection();
 
-    const watching = !isMobileDevice();
+    const watching = !shouldSkipAllProbes();
     let interval: ReturnType<typeof setInterval> | undefined;
     let workerBundle: { worker: Worker; url: string } | null = null;
     let handleResize: (() => void) | null = null;
@@ -719,6 +792,8 @@ export function initDevToolsProtection() {
             document.removeEventListener("visibilitychange", handleVisibility);
             handleVisibility = null;
         }
+        consecutiveDebuggerHits = 0;
+        consecutiveTableHits = 0;
     };
 
     if (isEmulatedMobileDevice()) {
@@ -735,6 +810,7 @@ export function initDevToolsProtection() {
             visibilityEpoch += 1;
             lastVisibilityChangeAt = nativeNow();
             consecutiveTableHits = 0;
+            consecutiveDebuggerHits = 0;
             if (document.visibilityState === "visible" && !devtoolsOpen) {
                 checkDevTools();
             }
@@ -759,7 +835,7 @@ export function initDevToolsProtection() {
 
             prevMetrics = { outerW, outerH, innerH, dpr };
 
-            if (sameZoom && sameOuterH && sameOuterW && suddenBottomDock) {
+            if (!isMobileSafeV8Mode() && sameZoom && sameOuterH && sameOuterW && suddenBottomDock) {
                 tripLockout();
                 return;
             }
@@ -770,7 +846,8 @@ export function initDevToolsProtection() {
         stopProbesFn = stopProbes;
         interval = setInterval(checkDevTools, 500);
 
-        workerBundle = createDebuggerWorker();
+        const workerThreshold = isMobileSafeV8Mode() ? 250 : 90;
+        workerBundle = createDebuggerWorker(workerThreshold);
         if (workerBundle) {
             workerBundle.worker.onmessage = () => {
                 if (devtoolsOpen || document.hidden) return;
